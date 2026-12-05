@@ -262,6 +262,20 @@ jobs:
             echo "server.json says ${got} (package ${pkg}), tag says ${want}"
             exit 1
           fi
+      # npm reviews new versions before serving them (a few minutes), and the
+      # registry refuses a version npm does not serve yet. Wait for it.
+      - name: Wait until npm serves this version
+        run: |
+          set -euo pipefail
+          pkg="$(jq -r '.packages[0].identifier' server.json)"
+          ver="$(jq -r '.packages[0].version' server.json)"
+          for i in $(seq 1 60); do
+            if curl -fsS "https://registry.npmjs.org/${pkg/\//%2f}" | jq -e --arg v "$ver" '.versions[$v]' >/dev/null; then
+              echo "${pkg}@${ver} is live"; exit 0
+            fi
+            echo "waiting for ${pkg}@${ver} on npm (${i}/60)"; sleep 30
+          done
+          echo "${pkg}@${ver} not served by npm after 30 minutes"; exit 1
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Download and verify mcp-publisher
