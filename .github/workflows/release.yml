@@ -1,9 +1,17 @@
 # Builds the five release binaries, publishes a GitHub Release with checksums,
-# then publishes the npm packages via npm trusted publishing (OIDC).
+# then publishes the npm packages.
 # A tag push runs the whole workflow.
 # workflow_dispatch runs only the npm job against an existing release.
-# Nothing in this file runs on a pull request. Do not set NODE_AUTH_TOKEN
-# or NPM_TOKEN on the npm job; a token overrides OIDC and can fail with E404.
+# Nothing in this file runs on a pull request.
+#
+# npm auth, one of two ways:
+# - Repository secret NPM_TOKEN set: publish with that token. Needed for the
+#   first publish, because npm trusted publishing can only be configured on a
+#   package that already exists.
+# - NPM_TOKEN not set: npm trusted publishing (OIDC). Once every package has a
+#   trusted publisher (repo IronAdamant/Sigillum, workflow release.yml), delete
+#   the secret; a stale token overrides OIDC and fails with E404.
+# Either way packages are published with --provenance.
 name: Release
 
 on:
@@ -149,15 +157,24 @@ jobs:
           printf '%s\n' "$tag" > dist/release-tag.txt
       - name: Publish platform packages, then the wrapper
         env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # setup-node writes an _authToken npmrc entry. A missing or stale
-          # token overrides OIDC and npm then returns E404 on publish.
-          unset NODE_AUTH_TOKEN NPM_TOKEN || true
-          if [ -n "${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "${NPM_CONFIG_USERCONFIG}" ]; then
-            sed -i '/_authToken/d' "${NPM_CONFIG_USERCONFIG}" || true
+          # setup-node writes an npmrc entry that reads NODE_AUTH_TOKEN.
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            echo "npm auth: NPM_TOKEN secret"
+            export NODE_AUTH_TOKEN="${NPM_TOKEN}"
+            npm whoami
+          else
+            # No token: use trusted publishing. Remove the token entry, since
+            # an empty or stale token overrides OIDC and npm returns E404.
+            echo "npm auth: trusted publishing (OIDC)"
+            unset NODE_AUTH_TOKEN NPM_TOKEN || true
+            if [ -n "${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "${NPM_CONFIG_USERCONFIG}" ]; then
+              sed -i '/_authToken/d' "${NPM_CONFIG_USERCONFIG}" || true
+            fi
           fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             tag="$(cat dist/release-tag.txt)"
