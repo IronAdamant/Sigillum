@@ -1,0 +1,99 @@
+//! The `sigillum` command line, run as a process.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+const HELLO: &str = "c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
+
+fn run(args: &[&str], stdin: &[u8]) -> (i32, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigillum"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn temp(name: &str, body: &[u8]) -> String {
+    let dir = std::env::temp_dir().join(format!("sigillum-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
+    std::fs::write(&p, body).unwrap();
+    p.to_string_lossy().into_owned()
+}
+
+#[test]
+fn hash_stdin_and_files() {
+    assert_eq!(
+        run(&["hash"], b"hello\r\n"),
+        (0, format!("{HELLO}\n"), String::new())
+    );
+    let a = temp("a.txt", b"hello");
+    let b = temp("b.txt", b"hello  \n\n");
+    let (code, out, _) = run(&["hash", &a, &b], b"");
+    assert_eq!(code, 0);
+    assert_eq!(out, format!("{HELLO}  {a}\n{HELLO}  {b}\n"));
+}
+
+#[test]
+fn raw_hash() {
+    let (code, out, _) = run(&["hash", "--raw"], b"hello\r\n");
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "raw:cd2eca3535741f27a8ae40c31b0c41d4057a7a7b912b33b9aed86485d1c84676\n"
+    );
+}
+
+#[test]
+fn verify_codes() {
+    let f = temp("v.txt", b"hello\n");
+    assert_eq!(run(&["verify", HELLO, &f], b"").0, 0);
+    assert_eq!(run(&["verify", HELLO], b"hello").0, 0);
+    let (code, out, _) = run(&["verify", HELLO], b"goodbye");
+    assert_eq!(code, 1);
+    assert!(out.starts_with("MISMATCH"), "{out}");
+    assert!(out.contains(&format!("expected {HELLO}")), "{out}");
+    let bare = &HELLO[3..];
+    assert_eq!(run(&["verify", bare], b"hello").0, 0);
+    assert_eq!(run(&["verify", "--raw", bare], b"hello").0, 1);
+    let (code, _, err) = run(&["verify", &HELLO.replacen("c1", "c9", 1)], b"hello");
+    assert_eq!(code, 2);
+    assert!(err.contains("unknown scheme"), "{err}");
+}
+
+#[test]
+fn errors_exit_2() {
+    let (code, _, err) = run(&["hash"], b"\xFF");
+    assert_eq!(code, 2);
+    assert!(err.contains("not valid UTF-8"), "{err}");
+    assert_eq!(run(&["hash", "--nope"], b"").0, 2);
+    assert_eq!(run(&["frob"], b"").0, 2);
+    assert_eq!(run(&[], b"").0, 2);
+    let missing = std::path::Path::new(&temp("x", b""))
+        .with_file_name("missing-file")
+        .to_string_lossy()
+        .into_owned();
+    let (code, _, err) = run(&["hash", &missing], b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot read"), "{err}");
+}
+
+#[test]
+fn canon_prints_canonical_bytes() {
+    assert_eq!(run(&["canon"], b"\xEF\xBB\xBFa \r\nb\r\n\r\n").1, "a\nb\n");
+}
+
+#[test]
+fn help_and_version() {
+    assert!(run(&["help"], b"").1.contains("Usage:"));
+    assert!(run(&["--version"], b"").1.starts_with("sigillum "));
+}

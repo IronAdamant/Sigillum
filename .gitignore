@@ -1,0 +1,5 @@
+/target/
+npm/*/sigillum
+npm/*/sigillum.exe
+npm/*/sigillum-mcp
+npm/*/sigillum-mcp.exe

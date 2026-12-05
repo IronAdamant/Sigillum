@@ -1,0 +1,16 @@
+{
+  "spec": "Sigillum canonical forms, SPEC.md",
+  "note": "Strings use JSON escapes, so CR and BOM survive any checkout. For each case: canonicalise(input, scheme) must equal canonical, and its stamp must equal stamp.",
+  "cases": [
+    {"name": "empty", "scheme": "c1", "input": "", "canonical": "", "stamp": "c1:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {"name": "final newline added", "scheme": "c1", "input": "hello", "canonical": "hello\n", "stamp": "c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"},
+    {"name": "already canonical", "scheme": "c1", "input": "hello\n", "canonical": "hello\n", "stamp": "c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"},
+    {"name": "CRLF", "scheme": "c1", "input": "hello\r\n", "canonical": "hello\n", "stamp": "c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"},
+    {"name": "trailing whitespace and blank lines", "scheme": "c1", "input": "a  \r\nb\t\r\n\r\n\r\n", "canonical": "a\nb\n", "stamp": "c1:911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2"},
+    {"name": "BOM and lone CR", "scheme": "c1", "input": "﻿title\rbody \n", "canonical": "title\nbody\n", "stamp": "c1:bd78fb96a102e9e128d75212cef4b85fe478e7a4e2042784d5b0db385d899e84"},
+    {"name": "indentation and inner blank lines kept", "scheme": "c1", "input": "  indented\n\n\nkept\n", "canonical": "  indented\n\n\nkept\n", "stamp": "c1:54658df919843da4d38a7d1b59296dc045ceb0eb73a874ef828b8f58a9c91929"},
+    {"name": "composed e-acute", "scheme": "c1", "input": "café \n", "canonical": "café\n", "stamp": "c1:7b49b9e063bd91a4f9252b413261f5557b9c570aa61516989499f64a62dbcdd6"},
+    {"name": "decomposed e-acute is not normalised", "scheme": "c1", "input": "café\n", "canonical": "café\n", "stamp": "c1:dcc492420fc77018ce8b7eb59458568e7901e9751194f4dbe7a1044ca16ccd2e"},
+    {"name": "raw keeps CRLF", "scheme": "raw", "input": "hello\r\n", "canonical": "hello\r\n", "stamp": "raw:cd2eca3535741f27a8ae40c31b0c41d4057a7a7b912b33b9aed86485d1c84676"}
+  ]
+}

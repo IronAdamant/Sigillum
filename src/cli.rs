@@ -1,0 +1,148 @@
+//! The command line. Exit codes: 0 done (or match), 1 mismatch, 2 error.
+
+use crate::{canonicalise, hash, mcp, verify, Scheme, Stamp};
+use std::io::{Read, Write};
+
+pub const HELP: &str = "\
+sigillum: canonicalise, SHA-256 and verify content. std only.
+
+Usage:
+  sigillum hash [--raw] [FILE...]       print a stamp for each FILE (stdin if none or -)
+  sigillum verify [--raw] STAMP [FILE]  check FILE (or stdin) against STAMP
+  sigillum canon [FILE]                 write the c1 canonical bytes to stdout
+  sigillum mcp                          run the stdio MCP server (same as sigillum-mcp)
+  sigillum help | --version
+
+A stamp is <scheme>:<64 hex>. Schemes: c1 (text: UTF-8, LF line endings,
+no trailing spaces or tabs, one final newline) and raw (bytes unchanged).
+--raw hashes bytes exactly; verify takes the scheme from the stamp, and
+--raw only says how to read a bare 64-hex digest (as from sha256sum).
+
+Exit status: 0 ok or match, 1 mismatch, 2 error.
+";
+
+const OK: i32 = 0;
+const MISMATCH: i32 = 1;
+const ERROR: i32 = 2;
+
+pub fn main(args: Vec<String>) -> i32 {
+    let Some((cmd, rest)) = args.split_first() else {
+        eprint!("{HELP}");
+        return ERROR;
+    };
+    let result = match cmd.as_str() {
+        "hash" => cmd_hash(rest),
+        "verify" => cmd_verify(rest),
+        "canon" => cmd_canon(rest),
+        "mcp" if rest.is_empty() => return mcp::serve(&mcp::server()),
+        "mcp" => Err("mcp takes no arguments".into()),
+        "help" | "--help" | "-h" => {
+            print!("{HELP}");
+            Ok(OK)
+        }
+        "--version" | "-V" | "version" => {
+            println!("sigillum {}", env!("CARGO_PKG_VERSION"));
+            Ok(OK)
+        }
+        other => Err(format!("unknown command {other:?}; see sigillum help")),
+    };
+    result.unwrap_or_else(|e| {
+        eprintln!("sigillum: {e}");
+        ERROR
+    })
+}
+
+/// Split `--raw` from the positional arguments. Other flags are errors;
+/// `--` ends flags.
+fn parse(rest: &[String]) -> Result<(Scheme, Vec<String>), String> {
+    let mut scheme = Scheme::C1;
+    let mut pos = Vec::new();
+    let mut flags = true;
+    for a in rest {
+        match a.as_str() {
+            "--" if flags => flags = false,
+            "--raw" if flags => scheme = Scheme::Raw,
+            f if flags && f.starts_with('-') && f != "-" => {
+                return Err(format!("unknown option {f:?}"))
+            }
+            _ => pos.push(a.clone()),
+        }
+    }
+    Ok((scheme, pos))
+}
+
+fn read(name: &str) -> Result<Vec<u8>, String> {
+    if name == "-" {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("cannot read stdin: {e}"))?;
+        Ok(buf)
+    } else {
+        std::fs::read(name).map_err(|e| format!("cannot read {name}: {e}"))
+    }
+}
+
+fn cmd_hash(rest: &[String]) -> Result<i32, String> {
+    let (scheme, files) = parse(rest)?;
+    if files.is_empty() {
+        let stamp = hash(&read("-")?, scheme).map_err(|e| format!("stdin: {e}"))?;
+        println!("{stamp}");
+        return Ok(OK);
+    }
+    if files.iter().filter(|f| *f == "-").count() > 1 {
+        return Err("stdin (-) can be read only once".into());
+    }
+    let mut code = OK;
+    for f in &files {
+        match read(f).and_then(|b| hash(&b, scheme).map_err(|e| format!("{f}: {e}"))) {
+            Ok(stamp) => println!("{stamp}  {f}"),
+            Err(e) => {
+                eprintln!("sigillum: {e}");
+                code = ERROR;
+            }
+        }
+    }
+    Ok(code)
+}
+
+fn cmd_verify(rest: &[String]) -> Result<i32, String> {
+    let (scheme, pos) = parse(rest)?;
+    let (stamp, file) = match pos.as_slice() {
+        [s] => (s, "-"),
+        [s, f] => (s, f.as_str()),
+        _ => return Err("verify takes STAMP and at most one FILE".into()),
+    };
+    let expected = Stamp::parse_or_bare(stamp, scheme).map_err(|e| e.to_string())?;
+    let bytes = read(file)?;
+    let v = verify(&bytes, &expected).map_err(|e| format!("{file}: {e}"))?;
+    if v.matches {
+        println!("OK  {file}");
+        Ok(OK)
+    } else {
+        println!(
+            "MISMATCH  {file}\n  expected {expected}\n  actual   {}",
+            v.actual
+        );
+        Ok(MISMATCH)
+    }
+}
+
+fn cmd_canon(rest: &[String]) -> Result<i32, String> {
+    let (scheme, pos) = parse(rest)?;
+    if scheme == Scheme::Raw {
+        return Err("canon shows the c1 form; --raw would print the input unchanged".into());
+    }
+    let file = match pos.as_slice() {
+        [] => "-",
+        [f] => f.as_str(),
+        _ => return Err("canon takes at most one FILE".into()),
+    };
+    let out = canonicalise(&read(file)?, Scheme::C1).map_err(|e| format!("{file}: {e}"))?;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&out)
+        .and_then(|_| stdout.flush())
+        .map_err(|e| format!("cannot write stdout: {e}"))?;
+    Ok(OK)
+}
