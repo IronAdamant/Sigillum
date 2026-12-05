@@ -252,8 +252,12 @@ Gate:
 - `relatum_get` takes `expect` (a stamp): the reply gains
   `"changed_since_brief": true` and `"expected"` when the current stamp
   differs. A malformed or unknown-scheme `expect` is an error.
-- `relatum_new`, `relatum_edit`, `relatum_supersede` replies include each
-  written note's `ref` (`relatum:<id>`) and `stamp`.
+- `relatum_new`, `relatum_edit`, `relatum_supersede` and `relatum_append`
+  replies include `written: [{ref, stamp}]`, one entry per note file written
+  (a supersede or batch writes several).
+- `expect` applies to one id; `id@stamp` pins per id. The stamp compared is
+  the note returned at the end of a superseded chain. Only `sha256-c1` is
+  accepted (a note's stamp is always c1).
 - `source` and `source_stamp` are known frontmatter keys (no lint error).
 - Brief syntax: a Read-first id may carry `@<stamp>`; `relatum_get` accepts
   `id@stamp` as id plus `expect`.
@@ -264,7 +268,10 @@ Gate:
   `coordinationhub gate <path> --agent-id <harness identity> --json` and
   turns a deny into `permissionDecision: deny` with the reason.
 - After a successful Libellus or Relatum write through the proxy, the proxy
-  calls `hub_seal_put` with the `ref` and `stamp` from the reply.
+  calls `hub_seal_put` for every object in the reply that has both `ref` and
+  `stamp` (Libellus: top level, `notes[]`, or resolve rows; Relatum:
+  `written[]`, one entry per file written, new notes first). Shape-agnostic on
+  purpose, so neither tool's reply has to change for the harness.
 - Brief: a "Plan (CoordinationHub)" section from `plan_get`.
 
 ## Build order
