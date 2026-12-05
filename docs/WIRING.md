@@ -234,9 +234,14 @@ Gate:
   (`libellus:<agent>/<id>`) and `stamp`. `libellus_promote`'s reply includes
   the Relatum `ref` (`relatum:<id>`) and that note's computed stamp.
 - `libellus check` and doctor report drifted notes (a warning, not an error).
-- Promote writes `source: libellus:<agent>/<id>` and `stamp:` into the
-  Relatum note's frontmatter (the latter being the Libellus note's stamp at
-  promotion, as `source_stamp`).
+- Promote writes `source: libellus:<agent>/<id>` and `source_stamp` into the
+  Relatum note's frontmatter. `source_stamp` is the Libellus note's stamp
+  *after* promotion (with `promoted` set), because promotion itself rewrites
+  the Libellus note; a pre-promotion stamp would never match again.
+- A stored stamp must be `sha256-c1`; any other scheme is an error naming the
+  file. `stamp` is always the last frontmatter line when Libellus writes it.
+- Libellus 1.5 rejects a note with `stamp` (unknown keys are errors): upgrade
+  every writer to 1.6 together.
 
 ### Relatum
 
