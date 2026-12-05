@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 (2026-12-06)
+
+- Manifests, format 1 (SPEC.md section 9): `sigillum manifest [--raw]
+  [--stamp] [--files-from FILE|-] PATH...` writes one `<stamp>  <path>` line
+  per regular file, sorted by path; text files get `sha256-c1`, binary files
+  `sha256`. `sigillum verify --manifest FILE [--root DIR]` checks every
+  listed file (OK, MISMATCH, MISSING). MCP tools `sigillum_manifest` and
+  `sigillum_verify_manifest`. 14 manifest vectors appended to
+  `conformance/vectors.json` as a new `manifests` list, written by
+  `conformance/generate.py`; the 30 existing cases are byte-identical.
+- `sigillum ready [--json]`: the Mem-Harness readiness line (always ready).
+- `sigillum embed-check [--json] FILE`: is a copied `sigillum_core.rs` the
+  latest released core, an older one, or not a released core. A weekly
+  workflow checks the copies in CoordinationHub, Libellus and Relatum and
+  keeps one issue open while any is behind.
+- `hash --raw` and `verify` against a `sha256:` stamp stream the file: a
+  1 GB file now takes 2 MB of memory instead of 2 GB. Same stamps.
+  `examples/bench.rs` and `docs/PERFORMANCE.md`.
+- No change to the core, the schemes or any stamp: `src/sigillum_core.rs`
+  has the same stamp as in 0.2.0, so embedded copies stay current.
+- Docs: EMBEDDING.md (embed-check, the Windows CRLF lesson), WIRING.md
+  (the follow-up round: per-repo gate, Rule 5 on unknown fields, the
+  CoordinationHub `seals` CLI, Mem-Harness 0.9.0).
+
 ## 0.2.0 (2026-12-06)
 
 - The whole core (SHA-256, canonical forms, stamps) is now one self-contained
