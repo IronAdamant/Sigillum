@@ -219,6 +219,20 @@ Gate:
   the reason on stdout (JSON `{"allow": false, "reason", "superseded"?,
   "locked_by"?}` with `--json`). Denies a superseded path, or a path locked
   by another agent. Used by the Mem-Harness PreToolUse hook.
+- A root agent is one the hub has registered with no parent. An agent id the
+  hub has never seen is not root: it cannot change plan state or other
+  agents' seals. (So Mem-Harness registers `main` before any `plan_set`.)
+- A glob also covers everything below a folder it matches: superseding
+  `src/old` gates `src/old/x.rs`. Paths outside the project root never match.
+- The gate is checked before anything else in `acquire_lock`, including
+  `force` and re-taking one's own lock. The hook handles Write, Edit,
+  MultiEdit and NotebookEdit (`notebook_path`).
+- `seal_check` needs a stamp for every ref except `file:` and `plan:` refs:
+  the hub never reads another tool's store.
+- Plan text fields and globs are one line; globs may not contain `,` or `;`
+  (they would make the canonical plan text ambiguous).
+- `gate` is dispatched like `hook` and `ready` (before the argument parser),
+  so the command-line goldens do not change.
 - The private SHA-256 in `hooks.rs` is replaced by the embedded core
   (`src/sigillum_core.rs`, copied per docs/EMBEDDING.md).
 
@@ -264,6 +278,8 @@ Gate:
 
 ### Mem-Harness (built last, against the above)
 
+- On session start, `main` registers with the hub with no parent, so it is a
+  root agent and may set the plan.
 - PreToolUse for `Write|Edit|MultiEdit|NotebookEdit` runs
   `coordinationhub gate <path> --agent-id <harness identity> --json` and
   turns a deny into `permissionDecision: deny` with the reason.
