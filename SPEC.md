@@ -3,7 +3,8 @@
 Version 1. Frozen from release 0.1.0: the schemes `sha256-c1` and `sha256`
 defined here never change. A different rule is a new scheme (section 5).
 
-This file is the authority. `src/canon.rs` implements it.
+This file is the authority. `src/sigillum_core.rs` implements sections 2 to
+4; `src/manifest.rs` implements section 9.
 `conformance/vectors.json` checks it; `conformance/generate.py` is a second,
 independent implementation that writes those vectors. Another implementation
 matches Sigillum when it passes every case in that file.
@@ -154,12 +155,23 @@ sigillum hash [--raw] [FILE...]       one "<stamp>  <file>" line per file;
                                       stdin (no file) prints the stamp alone
 sigillum verify [--raw] STAMP [FILE]  "OK  <file>", or "MISMATCH" with both stamps
 sigillum canon [FILE]                 the c1 bytes
+sigillum manifest [--raw] [--stamp] [--files-from FILE|-] PATH...
+                                      a manifest (section 9); --stamp prints
+                                      only the manifest's own stamp
+sigillum verify --manifest FILE [--root DIR]
+                                      "OK", "MISMATCH" or "MISSING" per file
+sigillum embed-check [--json] FILE    is FILE the latest released core copy
+sigillum ready [--json]               readiness line (always ready)
 sigillum mcp                          the MCP server
 ```
 
-`--raw` selects `sha256`. Exit status: 0 ok or match, 1 mismatch, 2 error
-(unreadable file, not UTF-8 under c1, malformed stamp, unknown scheme, bad
-arguments).
+`--raw` selects `sha256`. Exit status: 0 ok or match, 1 mismatch (or a
+missing file, or an embedded core that is behind), 2 error (unreadable file,
+not UTF-8 under c1, malformed stamp, unknown scheme, bad arguments, a path a
+manifest cannot hold, a symbolic link, a file that is not a released core).
+
+`hash --raw` and `verify` against a `sha256:` stamp read files in chunks, so
+memory stays small however large the file. c1 reads the whole file.
 
 ### MCP (stdio, newline-delimited JSON-RPC 2.0)
 
@@ -168,6 +180,8 @@ arguments).
 | `sigillum_hash` | `content` or `path`; `scheme` | `{"stamp"}` |
 | `sigillum_verify` | `content` or `path`; `expected`; `scheme` (only for a bare digest) | `{"match","expected","actual"}` |
 | `sigillum_canonicalise` | `content` | `{"canonical","changed"}` |
+| `sigillum_manifest` | `paths` (1 to 1000); `raw` | `{"manifest","stamp","files"}` |
+| `sigillum_verify_manifest` | `manifest` (the text); `root` | `{"stamp","all_match","checked","ok","failures"}` |
 
 `scheme` takes `c1` (the default) or `raw`, or the full names. `sigillum_hash`
 and `sigillum_verify` also take `items`, a list of argument objects (1 to
@@ -175,7 +189,10 @@ and `sigillum_verify` also take `items`, a list of argument objects (1 to
 `{"results": [...]}`, and for verify also `"all_match"`. Any bad item fails
 the whole call and names the item. Unknown arguments are errors. A `path` is
 read relative to the server's working folder, and a `path` result includes
-it.
+it. The manifest tools read relative to the same folder (or `root`), stamp
+or check at most 10000 files, and list in `failures` only the files that are
+not ok (`status` `mismatch` with `actual`, `missing`, or `error`). All five
+tools are read-only.
 
 ## 8. Out of scope for the core
 
@@ -185,3 +202,70 @@ current-stamp registry and the plan state; Libellus, Relatum and
 CoordinationHub store stamps made by this spec. Finer granularity (one stamp
 per entry or per line of a structured document) is a future scheme or a
 caller's choice of what to hash, not a change to c1.
+
+## 9. Manifests, format 1
+
+A manifest stamps a set of files at once: a release, a delivered change, a
+folder handed to another agent. It adds no scheme: every line carries a
+stamp made under section 3, so sections 1 to 5 are unchanged.
+
+```
+sha256:d44c4eee8f72efac76c1f294e7260408825c8dad42adaaf6e9bee7e7ef4c7de3  img.bin
+sha256-c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  notes/a.txt
+```
+
+Format:
+
+- One line per regular file: `<stamp>  <path>` and LF, two spaces between,
+  as `sha256sum` prints. No header, no comments, at least one line.
+- **Paths** are relative to the manifest's root, with `/` separators, and in
+  this exact form: no empty, `.` or `..` segment, no leading `/`, no
+  backslash, no control character (so no CR or LF), and no trailing space
+  (c1 would drop it). UTF-8. Spaces inside a path are kept.
+- **Order**: lines sorted by the path's UTF-8 bytes. Each path once.
+- **Scheme per file**: `sha256-c1` when the file is valid UTF-8, otherwise
+  `sha256`. With `--raw` (`raw: true`), `sha256` for every file. Because the
+  stamp names its scheme, a file that changes between text and binary is a
+  mismatch, never a false match.
+
+Building one (`sigillum manifest PATH...`):
+
+- Each PATH is a file or a directory, relative (an absolute path or a `..`
+  component is refused, exit 2). `./a` and `a//b` are read as `a` and `a/b`.
+  On Windows `\` is also a separator; elsewhere a backslash in a path is
+  refused, because Windows would read it as one.
+- Directories are walked recursively. Anything named `.git` (folder or
+  file) is skipped.
+- A symbolic link, given or found, is refused (exit 2, naming the link),
+  including a link to a folder on the way to a file. List the files
+  themselves, or pass a list: `--files-from FILE` (or `-` for stdin) takes
+  NUL-separated paths when the list holds a NUL (`git ls-files -z`), else one
+  per line.
+- A name that is not UTF-8, or that a manifest line cannot hold, is an
+  error. So is a set of PATHs that holds no file.
+
+The **manifest's own stamp** is the `sha256-c1` stamp of its text
+(`sigillum manifest --stamp`). Store it, or deliver the manifest file in a
+`done` seal as `file:<manifest>@<stamp>`.
+
+Checking one (`sigillum verify --manifest FILE [--root DIR]`):
+
+- The manifest is read in its c1 form, so CRLF, trailing whitespace, a BOM
+  and trailing blank lines do not matter (none changes its stamp). Every
+  line must then be in the format above; a malformed line, a duplicate path
+  or an **unknown scheme** is an error (exit 2) before any file is read.
+- Each file is checked under its line's scheme: `OK  <path>`,
+  `MISMATCH  <path>` with the expected and actual stamps, or
+  `MISSING  <path>`. A `sha256-c1` line whose file is no longer UTF-8 is a
+  mismatch, reported with the file's `sha256` stamp.
+- A listed path that is now a symbolic link (or has one on its way), a
+  directory, or unreadable cannot be checked: an error on stderr.
+- Exit 0 when every file is OK, 1 on any mismatch or missing file, 2 on any
+  error.
+
+Files that are not listed are not checked: a manifest says what it covers,
+not that nothing else exists.
+
+The cases in `conformance/vectors.json` under `manifests` (written by
+`conformance/generate.py`) check a builder: create the files, build from the
+given paths, and get exactly the manifest and stamp, or refuse the path.

@@ -2,6 +2,7 @@
 //! unknown-argument check come from the same table.
 
 use crate::json::Value;
+use crate::manifest_tools::{run_manifest, run_verify_manifest};
 use crate::{canonicalise, hash, verify, Scheme, Stamp};
 use std::path::Path;
 
@@ -48,6 +49,29 @@ const ITEMS: Param = Param {
     description: "A batch: a list of objects, each with this tool's other parameters. Use instead of the top-level ones.",
 };
 
+const PATHS: Param = Param {
+    name: "paths",
+    kind: "string-array",
+    description: "Files and directories, relative to the server's working folder (no absolute paths, no `..`). Directories are walked, skipping .git; symbolic links are refused. 1 to 1000 entries, at most 10000 files.",
+};
+const RAW: Param = Param {
+    name: "raw",
+    kind: "boolean",
+    description: "true: stamp every file sha256: (exact bytes). Default false: sha256-c1: for UTF-8 text, sha256: for binary.",
+};
+const MANIFEST: Param = Param {
+    name: "manifest",
+    kind: "string",
+    description:
+        "The manifest text: one `<stamp>  <path>` line per file, as sigillum_manifest returns it.",
+};
+const ROOT: Param = Param {
+    name: "root",
+    kind: "string",
+    description:
+        "The folder the manifest's paths are relative to. Default: the server's working folder.",
+};
+
 pub static TOOLS: &[Tool] = &[
     Tool {
         name: "sigillum_hash",
@@ -67,9 +91,27 @@ pub static TOOLS: &[Tool] = &[
         params: &[CONTENT],
         run: run_canonicalise,
     },
+    Tool {
+        name: "sigillum_manifest",
+        description: "Stamp a set of files at once: one `<stamp>  <path>` line per regular file, sorted by path, and the manifest's own stamp (sha256-c1 of its text). Store the manifest, or deliver it in a done seal as file:<manifest>@<stamp>, and check it later with sigillum_verify_manifest.",
+        params: &[PATHS, RAW],
+        run: run_manifest,
+    },
+    Tool {
+        name: "sigillum_verify_manifest",
+        description: "Check every file a manifest lists. all_match true: none changed. failures lists each file that is a mismatch (with its actual stamp), missing, or could not be checked. An unknown scheme in the manifest is an error, not a mismatch.",
+        params: &[MANIFEST, ROOT],
+        run: run_verify_manifest,
+    },
 ];
 
-pub const READ_ONLY: &[&str] = &["sigillum_hash", "sigillum_verify", "sigillum_canonicalise"];
+pub const READ_ONLY: &[&str] = &[
+    "sigillum_hash",
+    "sigillum_verify",
+    "sigillum_canonicalise",
+    "sigillum_manifest",
+    "sigillum_verify_manifest",
+];
 
 impl Tool {
     pub fn schema(&self) -> Value {
@@ -77,12 +119,17 @@ impl Tool {
             .params
             .iter()
             .map(|p| {
+                let (kind, items) = match p.kind {
+                    "array" => ("array", Some("object")),
+                    "string-array" => ("array", Some("string")),
+                    k => (k, None),
+                };
                 let mut pairs = vec![
-                    ("type", Value::str(p.kind)),
+                    ("type", Value::str(kind)),
                     ("description", Value::str(p.description)),
                 ];
-                if p.kind == "array" {
-                    pairs.push(("items", Value::obj(vec![("type", Value::str("object"))])));
+                if let Some(item) = items {
+                    pairs.push(("items", Value::obj(vec![("type", Value::str(item))])));
                 }
                 (p.name, Value::obj(pairs))
             })
@@ -125,12 +172,22 @@ fn check_kind(name: &str, kind: &str, v: &Value) -> Result<(), String> {
     let ok = match kind {
         "string" => matches!(v, Value::String(_)),
         "array" => matches!(v, Value::Array(_)),
+        "string-array" => match v {
+            Value::Array(items) => items.iter().all(|i| matches!(i, Value::String(_))),
+            _ => false,
+        },
+        "boolean" => matches!(v, Value::Bool(_)),
         _ => true,
     };
     if ok {
         Ok(())
     } else {
-        Err(format!("{name} must be a {kind}, not {}", v.type_name()))
+        let want = if kind == "string-array" {
+            "list of strings"
+        } else {
+            kind
+        };
+        Err(format!("{name} must be a {want}, not {}", v.type_name()))
     }
 }
 

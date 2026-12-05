@@ -1,0 +1,220 @@
+//! Manifests (SPEC.md section 9): the vectors written by
+//! `conformance/generate.py`, and the `manifest` and `verify --manifest`
+//! commands run as a process.
+
+use sigillum::json::{self, Value};
+use sigillum::manifest;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn fresh(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sigillum-manifest-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn put(root: &Path, rel: &str, body: &[u8]) {
+    let p = manifest::under(root, rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, body).unwrap();
+}
+
+fn unhex(h: &str) -> Vec<u8> {
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn manifest_vectors() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/conformance/vectors.json"
+    ))
+    .unwrap();
+    let doc = json::parse(&text).unwrap();
+    let cases = doc.get("manifests").and_then(Value::as_array).unwrap();
+    assert!(cases.len() >= 14);
+    for (i, c) in cases.iter().enumerate() {
+        let name = c.get("name").and_then(Value::as_str).unwrap();
+        let root = fresh(&format!("v{i}"));
+        for f in c.get("files").and_then(Value::as_array).unwrap_or_default() {
+            let path = f.get("path").and_then(Value::as_str).unwrap();
+            let body = match (f.get("input"), f.get("input_hex")) {
+                (Some(t), None) => t.as_str().unwrap().as_bytes().to_vec(),
+                (None, Some(h)) => unhex(h.as_str().unwrap()),
+                _ => panic!("{name}: input or input_hex"),
+            };
+            put(&root, path, &body);
+        }
+        let paths = strs(c.get("paths").unwrap());
+        let raw = c.get("raw").and_then(Value::as_bool).unwrap_or(false);
+        let built = manifest::build(&root, &paths, raw, usize::MAX);
+        if let Some(err) = c.get("error").and_then(Value::as_str) {
+            assert_eq!(err, "bad-path", "{name}");
+            assert!(built.is_err(), "{name}: {built:?}");
+            for p in &paths {
+                assert!(manifest::normalise(p).is_err(), "{name}");
+            }
+        } else {
+            let lines = built.unwrap_or_else(|e| panic!("{name}: {e}"));
+            let text = manifest::text(&lines);
+            let want = c.get("manifest").and_then(Value::as_str).unwrap();
+            assert_eq!(text, want, "{name}");
+            let stamp = manifest::stamp_of(text.as_bytes()).unwrap().to_string();
+            assert_eq!(
+                Some(stamp.as_str()),
+                c.get("stamp").and_then(Value::as_str),
+                "{name}"
+            );
+            // The manifest reads back to the same lines, and every file checks.
+            assert_eq!(
+                manifest::parse(want.as_bytes(), usize::MAX).unwrap(),
+                lines,
+                "{name}"
+            );
+            for l in &lines {
+                assert_eq!(manifest::check(&root, l), manifest::Status::Ok, "{name}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_sigillum"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn manifest_and_verify_commands() {
+    let root = fresh("cli");
+    put(&root, "notes/plan.md", b"Ship v2.\r\n");
+    put(&root, "notes/logo.bin", b"\x89PNG\x00");
+    put(&root, ".git/HEAD", b"ref: x\n");
+    let (code, text, err) = run_in(&root, &["manifest", "."]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].starts_with("sha256:") && lines[0].ends_with("  notes/logo.bin"));
+    assert!(lines[1].starts_with("sha256-c1:") && lines[1].ends_with("  notes/plan.md"));
+    let (_, stamp, _) = run_in(&root, &["manifest", "--stamp", "notes"]);
+    assert_eq!(
+        stamp.trim(),
+        manifest::stamp_of(text.as_bytes()).unwrap().to_string()
+    );
+    // --files-from: NUL- and newline-separated give the same manifest.
+    put(&root, "list0", b"notes/plan.md\0notes/logo.bin\0");
+    put(&root, "list1", b"notes/logo.bin\r\nnotes/plan.md\n");
+    assert_eq!(
+        run_in(&root, &["manifest", "--files-from", "list0"]).1,
+        text
+    );
+    assert_eq!(
+        run_in(&root, &["manifest", "--files-from", "list1"]).1,
+        text
+    );
+    let (_, raw, _) = run_in(&root, &["manifest", "--raw", "notes/plan.md"]);
+    assert!(raw.starts_with("sha256:"), "{raw}");
+
+    put(&root, "m.txt", text.replace('\n', "\r\n").as_bytes());
+    let (code, out, _) = run_in(&root, &["verify", "--manifest", "m.txt"]);
+    assert_eq!(code, 0);
+    assert_eq!(out, "OK  notes/logo.bin\nOK  notes/plan.md\n");
+
+    // Text becoming binary is a mismatch under the line's own scheme.
+    put(&root, "notes/plan.md", b"Ship v2.\xff\n");
+    std::fs::remove_file(root.join("notes/logo.bin")).unwrap();
+    let (code, out, _) = run_in(&root, &["verify", "--manifest", "m.txt"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("MISSING  notes/logo.bin\nMISMATCH  notes/plan.md\n"),
+        "{out}"
+    );
+    assert!(out.contains("  actual   sha256:"), "{out}");
+
+    // --root, and stdin.
+    let sub = fresh("cli-root");
+    put(&sub, "notes/plan.md", b"Ship v2.\n");
+    put(&sub, "notes/logo.bin", b"\x89PNG\x00");
+    let m = root.join("m.txt").to_string_lossy().into_owned();
+    let (code, _, err) = run_in(
+        &root,
+        &["verify", "--manifest", &m, "--root", sub.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{err}");
+    let _ = std::fs::remove_dir_all(&sub);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn manifest_errors_exit_2() {
+    let root = fresh("err");
+    put(&root, "a.txt", b"a");
+    for args in [
+        &["manifest"][..],
+        &["manifest", "/etc/hosts"],
+        &["manifest", "a/../a.txt"],
+        &["manifest", "nope"],
+        &["manifest", "--bogus", "a.txt"],
+        &["manifest", "--files-from"],
+        &["verify", "--manifest"],
+        &["verify", "--manifest", "missing.txt"],
+    ] {
+        let (code, _, err) = run_in(&root, args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(!err.is_empty(), "{args:?}");
+    }
+    put(&root, "bad.txt", b"sha256-c9:00  a.txt\n");
+    let (code, _, err) = run_in(&root, &["verify", "--manifest", "bad.txt"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("line 1"), "{err}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_are_refused() {
+    let root = fresh("link");
+    put(&root, "d/a.txt", b"a");
+    std::os::unix::fs::symlink("a.txt", root.join("d/l.txt")).unwrap();
+    std::os::unix::fs::symlink("d", root.join("dl")).unwrap();
+    for args in [
+        &["manifest", "d"][..],
+        &["manifest", "d/l.txt"],
+        &["manifest", "dl/a.txt"],
+    ] {
+        let (code, _, err) = run_in(&root, args);
+        assert_eq!(code, 2, "{args:?}");
+        assert!(err.contains("symbolic link"), "{args:?}: {err}");
+    }
+    let (code, _, err) = run_in(&root, &["manifest", "d/a.txt"]);
+    assert_eq!(code, 0, "{err}");
+    // A listed file later replaced by a link cannot be checked: error.
+    let (_, text, _) = run_in(&root, &["manifest", "d/a.txt"]);
+    put(&root, "m", text.as_bytes());
+    std::fs::rename(root.join("d"), root.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", root.join("d")).unwrap();
+    let (code, _, err) = run_in(&root, &["verify", "--manifest", "m"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("d is a symbolic link"), "{err}");
+    let _ = std::fs::remove_dir_all(&root);
+}

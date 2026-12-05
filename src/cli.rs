@@ -1,6 +1,6 @@
 //! The command line. Exit codes: 0 done (or match), 1 mismatch, 2 error.
 
-use crate::{canonicalise, hash, mcp, verify, Scheme, Stamp};
+use crate::{canonicalise, commands, hash, mcp, stream, verify, Scheme, Stamp};
 use std::io::{Read, Write};
 
 pub const HELP: &str = "\
@@ -10,6 +10,14 @@ Usage:
   sigillum hash [--raw] [FILE...]       print a stamp for each FILE (stdin if none or -)
   sigillum verify [--raw] STAMP [FILE]  check FILE (or stdin) against STAMP
   sigillum canon [FILE]                 write the c1 canonical bytes to stdout
+  sigillum manifest [--raw] [--stamp] [--files-from FILE|-] PATH...
+                                        one `<stamp>  <path>` line per file, sorted;
+                                        directories are walked (skipping .git);
+                                        --stamp prints only the manifest's own stamp
+  sigillum verify --manifest FILE [--root DIR]
+                                        check every file a manifest lists
+  sigillum embed-check [--json] FILE    is FILE the latest released sigillum_core.rs?
+  sigillum ready [--json]               readiness line for Mem-Harness
   sigillum mcp                          run the stdio MCP server (same as sigillum-mcp)
   sigillum help | --version
 
@@ -18,9 +26,11 @@ A stamp is <scheme>:<64 hex>. Schemes:
              or tabs, one final newline (SPEC.md, c1)
   sha256     raw bytes, unchanged (--raw); same digest as sha256sum
 verify takes the scheme from the stamp; --raw only says how to read a bare
-64-hex digest (as from sha256sum).
+64-hex digest (as from sha256sum). A manifest stamps each file sha256-c1
+when it is UTF-8 text and sha256 otherwise (--raw: sha256 for all). Paths
+are relative, with / separators; symbolic links are refused.
 
-Exit status: 0 ok or match, 1 mismatch, 2 error.
+Exit status: 0 ok or match, 1 mismatch (or missing, or behind), 2 error.
 ";
 
 const OK: i32 = 0;
@@ -34,7 +44,11 @@ pub fn main(args: Vec<String>) -> i32 {
     };
     let result = match cmd.as_str() {
         "hash" => cmd_hash(rest),
+        "verify" if rest.iter().any(|a| a == "--manifest") => commands::verify_manifest(rest),
         "verify" => cmd_verify(rest),
+        "manifest" => commands::manifest(rest),
+        "embed-check" => commands::embed_check(rest),
+        "ready" => commands::ready(rest),
         "canon" => cmd_canon(rest),
         "mcp" if rest.is_empty() => return mcp::serve(&mcp::server()),
         "mcp" => Err("mcp takes no arguments".into()),
@@ -85,10 +99,26 @@ fn read(name: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The stamp of a file (or `-`). Raw stamps are streamed, so a large file
+/// is never held in memory; c1 needs the whole text.
+fn stamp_of(name: &str, scheme: Scheme) -> Result<Stamp, String> {
+    if scheme == Scheme::Raw {
+        let r = if name == "-" {
+            stream::raw_stamp(std::io::stdin().lock())
+        } else {
+            stream::raw_file(std::path::Path::new(name))
+        };
+        let shown = if name == "-" { "stdin" } else { name };
+        return r.map_err(|e| format!("cannot read {shown}: {e}"));
+    }
+    let shown = if name == "-" { "stdin" } else { name };
+    hash(&read(name)?, scheme).map_err(|e| format!("{shown}: {e}"))
+}
+
 fn cmd_hash(rest: &[String]) -> Result<i32, String> {
     let (scheme, files) = parse(rest)?;
     if files.is_empty() {
-        let stamp = hash(&read("-")?, scheme).map_err(|e| format!("stdin: {e}"))?;
+        let stamp = stamp_of("-", scheme)?;
         println!("{stamp}");
         return Ok(OK);
     }
@@ -97,7 +127,7 @@ fn cmd_hash(rest: &[String]) -> Result<i32, String> {
     }
     let mut code = OK;
     for f in &files {
-        match read(f).and_then(|b| hash(&b, scheme).map_err(|e| format!("{f}: {e}"))) {
+        match stamp_of(f, scheme) {
             Ok(stamp) => println!("{stamp}  {f}"),
             Err(e) => {
                 eprintln!("sigillum: {e}");
@@ -116,8 +146,15 @@ fn cmd_verify(rest: &[String]) -> Result<i32, String> {
         _ => return Err("verify takes STAMP and at most one FILE".into()),
     };
     let expected = Stamp::parse_or_bare(stamp, scheme).map_err(|e| e.to_string())?;
-    let bytes = read(file)?;
-    let v = verify(&bytes, &expected).map_err(|e| format!("{file}: {e}"))?;
+    let v = if expected.scheme == Scheme::Raw {
+        let actual = stamp_of(file, Scheme::Raw)?;
+        crate::Verdict {
+            matches: actual == expected,
+            actual,
+        }
+    } else {
+        verify(&read(file)?, &expected).map_err(|e| format!("{file}: {e}"))?
+    };
     if v.matches {
         println!("OK  {file}");
         Ok(OK)
