@@ -1,0 +1,90 @@
+name: Embedded core copies
+
+# Weekly: fetch src/sigillum_core.rs from each repo that embeds it, check it
+# with `sigillum embed-check`, and keep one issue in this repo listing the
+# copies that are behind or not a released core. The issue is closed when
+# every copy is current. Reads the other repos only; writes issues here only.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: embedded-copies
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: Embedded core copies behind
+      REPOS: IronAdamant/coordinationhub IronAdamant/Libellus IronAdamant/Relatum
+    steps:
+      - name: Checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Build sigillum
+        run: cargo build --release --locked
+
+      - name: Check each copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p copies
+          : > report.md
+          bad=0
+          for repo in $REPOS; do
+            name="${repo#*/}"
+            file="copies/${name}.rs"
+            if ! gh api -H "Accept: application/vnd.github.raw" \
+                "repos/${repo}/contents/src/sigillum_core.rs?ref=main" > "$file" 2> "copies/${name}.err"; then
+              echo "- ${repo}: could not fetch src/sigillum_core.rs from main ($(head -c 200 "copies/${name}.err" | tr '\n' ' '))" >> report.md
+              bad=1
+              continue
+            fi
+            set +e
+            out="$(./target/release/sigillum embed-check "$file")"
+            code=$?
+            set -e
+            echo "${repo}: ${out} (exit ${code})"
+            if [ "$code" -ne 0 ]; then
+              echo "- ${repo}: ${out}" >> report.md
+              bad=1
+            fi
+          done
+          echo "bad=${bad}" >> "$GITHUB_ENV"
+          cat report.md
+
+      - name: Open, update or close the issue
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"${TITLE}\"" \
+            --json number,title --jq ".[] | select(.title == env.TITLE) | .number" | head -n 1)"
+          if [ "$bad" = "1" ]; then
+            {
+              echo "These repos embed a copy of \`src/sigillum_core.rs\` that is not the latest released core"
+              echo "(checked by \`sigillum embed-check\` against \`conformance/core-stamps.txt\`):"
+              echo
+              cat report.md
+              echo
+              echo "Fix: copy \`src/sigillum_core.rs\` from the latest Sigillum release tag, unchanged, and"
+              echo "update the repo's copies of \`conformance/vectors.json\` and \`core-stamps.txt\` (docs/EMBEDDING.md)."
+              echo
+              echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            } > body.md
+            if [ -n "$number" ]; then
+              gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file body.md
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md
+            fi
+          elif [ -n "$number" ]; then
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
+              --comment "Every embedded copy is current: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi

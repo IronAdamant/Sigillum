@@ -7,9 +7,15 @@
 //! `src/sigillum_core.rs`, one file other crates copy (`docs/EMBEDDING.md`).
 
 pub mod cli;
+pub mod commands;
+pub mod embed;
 pub mod json;
+pub mod manifest;
+pub mod manifest_tools;
 pub mod mcp;
+pub mod ready;
 pub mod sigillum_core;
+pub mod stream;
 pub mod tools;
 
 pub use sigillum_core::{

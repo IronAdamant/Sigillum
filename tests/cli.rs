@@ -97,3 +97,60 @@ fn help_and_version() {
     assert!(run(&["help"], b"").1.contains("Usage:"));
     assert!(run(&["--version"], b"").1.starts_with("sigillum "));
 }
+
+#[test]
+fn ready_line() {
+    let (code, out, _) = run(&["ready", "--json"], b"");
+    assert_eq!(code, 0);
+    let v = sigillum::json::parse(out.trim()).unwrap();
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(sigillum::json::Value::as_str)
+            .map(str::to_string)
+    };
+    assert_eq!(s("tool").as_deref(), Some("sigillum"));
+    assert_eq!(s("version").as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(s("state").as_deref(), Some("ready"));
+    assert_eq!(
+        v.get("ready").and_then(sigillum::json::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(v.get("fix"), Some(&sigillum::json::Value::Null));
+    assert_eq!(out.lines().count(), 1);
+    let (code, out, _) = run(&["ready"], b"");
+    assert_eq!(code, 0);
+    assert!(out.contains("stateless"), "{out}");
+    assert_eq!(run(&["ready", "--yaml"], b"").0, 2);
+}
+
+#[test]
+fn embed_check() {
+    let core = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sigillum_core.rs");
+    let (code, out, _) = run(&["embed-check", core], b"");
+    assert_eq!((code, out.as_str()), (0, "current (0.3.0)\n"));
+    // CRLF checkout of the same file (stdin): still current.
+    let crlf = std::fs::read_to_string(core).unwrap().replace('\n', "\r\n");
+    assert_eq!(run(&["embed-check", "-"], crlf.as_bytes()).0, 0);
+    let (code, out, _) = run(&["embed-check", "--json", "-"], b"// edited\n");
+    assert_eq!(code, 2);
+    assert!(out.contains(r#""status":"unreleased""#), "{out}");
+    assert!(out.contains(r#""released_in":null"#), "{out}");
+    let (code, out, _) = run(&["embed-check", "-"], b"// edited\n");
+    assert_eq!(code, 2);
+    assert!(out.starts_with("not a released Sigillum core"), "{out}");
+    assert_eq!(run(&["embed-check"], b"").0, 2);
+    assert_eq!(run(&["embed-check", "a", "b"], b"").0, 2);
+}
+
+#[test]
+fn raw_hash_streams_the_same_stamp() {
+    let body: Vec<u8> = (0..700_000u32).map(|i| (i % 253) as u8).collect();
+    let f = temp("big.bin", &body);
+    let want = sigillum::hash(&body, sigillum::Scheme::Raw)
+        .unwrap()
+        .to_string();
+    assert_eq!(run(&["hash", "--raw", &f], b"").1, format!("{want}  {f}\n"));
+    assert_eq!(run(&["hash", "--raw"], &body).1, format!("{want}\n"));
+    assert_eq!(run(&["verify", &want, &f], b"").0, 0);
+    assert_eq!(run(&["verify", &want], &body[1..]).0, 1);
+}

@@ -1,6 +1,8 @@
 # Wiring Sigillum into Mem-Harness
 
-Status: design, 2026-12-06. Decided by Claude under the owner's delegation;
+Status: built through Mem-Harness 0.8 (steps 1 to 5 below); the follow-up
+round (step 6: Sigillum 0.3.0, CoordinationHub 1.6.0, Mem-Harness 0.9.0) is
+specified here, 2026-12-06. Decided by Claude under the owner's delegation;
 build order at the end. Repos: Sigillum, CoordinationHub, Libellus, Relatum,
 Mem-Harness.
 
@@ -92,13 +94,29 @@ The gate:
   it calls `plan_get`. If the stamp it was briefed with is not current, the
   plan changed after it was briefed: it stops and re-reads.
 
+## Rule 5: keep what you do not recognise
+
+Every tool keeps frontmatter keys and record fields it does not recognise:
+it reads past them, preserves them unchanged when it rewrites the note or
+record, and reports them as a warning (lint, doctor, check), never an error.
+So a new field written by one tool never forces every other writer to
+upgrade at the same moment. A field a tool *does* know but finds malformed
+is still an error. (Libellus 1.5 broke this rule by rejecting `stamp`; that
+is why 1.6 had to ship to every writer together. From now on it does not
+recur.)
+
 ## Per tool
 
 ### Sigillum (standalone)
 
 - `src/sigillum_core.rs` as the single embeddable file; `docs/EMBEDDING.md` says how to
-  copy and test it.
+  copy and test it. `sigillum embed-check FILE` (0.3.0) says whether a copy
+  is the latest released core, and a weekly workflow in Sigillum checks the
+  copies in CoordinationHub, Libellus and Relatum.
 - No registry here. Sigillum stays stateless.
+- Manifests (0.3.0, SPEC.md section 9): one stamp per file of a set and one
+  stamp for the whole set, so a `done` seal can deliver many files as one
+  `file:<manifest>@<stamp>`.
 
 ### Libellus (useful alone)
 
@@ -139,8 +157,10 @@ The gate:
 - **Hand-back**: the existing Stop gate that asks a builder sub-agent for
   claims also accepts a `done` seal with `delivers`, and asks for one when the
   sub-agent edited files and recorded neither.
-- **Where is the work**: `harness_brief` gains an "Open work" line per owner
-  from `seal_ls`.
+- **Where is the work**: `harness_brief` gains an "Open work" line from
+  `coordinationhub seals --state open` (0.9.0, below).
+- **Sigillum as a backend**: agents can hash, verify and build manifests
+  through the harness (0.9.0, below).
 
 ## Decided
 
@@ -233,6 +253,28 @@ Gate:
   (they would make the canonical plan text ambiguous).
 - `gate` is dispatched like `hook` and `ready` (before the argument parser),
   so the command-line goldens do not change.
+- **Which plan a path is checked against.** A write is checked against the
+  plan of the repository the *file* lives in, not the repository the session
+  started in: the nearest folder above the file that holds `.git` (a folder,
+  or a file as in a linked worktree), or the session's project when there is
+  none. `gate` takes the path, finds that root, and opens that root's hub
+  store. So a session started in repo A that edits a file in repo B is still
+  stopped by B's superseded areas. Globs are matched relative to that root.
+
+`coordinationhub seals` (1.6.0): the registry from the command line,
+read-only, for hooks and scripts that should not speak MCP:
+
+```
+coordinationhub seals [--json] [--owner A] [--state open|done|superseded]
+                      [--prefix P] [--limit N] [--storage-dir D] [--project-root R]
+```
+
+- Prints exactly the `seal_ls` reply for those filters (`--json`: the reply
+  as one line; without it, one line per seal: ref, state, owner, stamp).
+- With no store yet it prints `{"seals":[]}` (or nothing) and exits 0: no
+  store means no seals, not an error. It never creates the store.
+- Dispatched like `gate` and `plan` (before the argument parser), so the
+  command-line goldens do not change. Unknown flags are errors (exit 2).
 - The private SHA-256 in `hooks.rs` is replaced by the embedded core
   (`src/sigillum_core.rs`, copied per docs/EMBEDDING.md).
 
@@ -290,6 +332,35 @@ Gate:
   purpose, so neither tool's reply has to change for the harness.
 - Brief: a "Plan (CoordinationHub)" section from `plan_get`.
 
+Follow-up, Mem-Harness 0.9.0 (needs CoordinationHub 1.6.0):
+
+- **Hand-back Stop check**: a builder sub-agent may stop when it recorded a
+  claim, or when `coordinationhub seals --json --owner <that sub-agent>
+  --state done` lists at least one seal (a `done` seal always has checked
+  `delivers`). A `done` seal owned by another agent does not count.
+- **Brief "Open work" line**: from `coordinationhub seals --json --state
+  open`: the count of open seals and up to 5 of them as `ref (owner)`, newest
+  first, for example `Open work: 7 open seals: file:src/a.rs (main),
+  libellus:main/retry-q (builder-2), ... and 2 more`. No line when there are
+  none, or no store.
+- **Sigillum backend**: Sigillum is a Mem-Harness backend: stdio MCP
+  (`sigillum mcp` or `sigillum-mcp`), no store (no storage setting, nothing
+  in `git_exclude`), `ready` command `sigillum ready --json` with `since`
+  0.3.0 (always `ready: true`, state `ready`). Agents get
+  `sigillum_hash`, `sigillum_verify`, `sigillum_canonicalise`,
+  `sigillum_manifest` and `sigillum_verify_manifest`, all read-only. A
+  `done` seal can deliver a manifest: write the manifest to a file, then
+  `delivers: ["file:<manifest path>@<manifest stamp>"]`; the hub hashes that
+  file like any other deliverable, and `sigillum verify --manifest` checks
+  every file it lists.
+- **Git exclude block in a linked worktree**: in a linked worktree `.git` is
+  a file, and git reads `info/exclude` from the common git dir shared by all
+  worktrees (`git rev-parse --git-common-dir`), not from the worktree's own
+  git dir. Mem-Harness writes its exclude block there, and the brief says so
+  once ("git exclude block written to the shared <common dir>/info/exclude;
+  it applies to every worktree of this repo"), on the session that first
+  writes it.
+
 ## Build order
 
 1. Sigillum 0.2: `src/sigillum_core.rs`, `docs/EMBEDDING.md`, CI on `actions/checkout@v5`.
@@ -297,6 +368,17 @@ Gate:
 3. Libellus: `stamp`, drift report, promote carries `source` and `stamp`.
 4. Relatum: computed stamps, `expect`, `source`/`stamp` keys.
 5. Mem-Harness: PreToolUse gate, registry feed, plan brief, hand-back seals.
+6. Follow-up round:
+   1. Sigillum 0.3.0: `ready`, manifests (SPEC.md section 9, CLI and MCP),
+      `embed-check` and the weekly embedded-copies workflow, raw streaming.
+      The core file is unchanged (same stamp as 0.2.0), so no copy needs
+      updating.
+   2. CoordinationHub 1.6.0: `seals` CLI; the gate checks the plan of the
+      repo the file lives in.
+   3. Libellus and Relatum: keep unknown frontmatter keys (Rule 5), if
+      either still rejects them.
+   4. Mem-Harness 0.9.0: hand-back accepts the sub-agent's own `done` seal,
+      "Open work" brief line, Sigillum backend, worktree git exclude.
 
 Each step is a pull request on its repo with its own tests, merged and
 released before the next step that depends on it.

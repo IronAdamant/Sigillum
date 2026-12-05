@@ -5,6 +5,7 @@ c1 is implemented here from the spec text and digests come from hashlib.
 Run: python3 -I conformance/generate.py
 
 Existing cases are frozen. Add cases at the end; never edit one.
+The manifest cases (SPEC.md section 9) are a separate list after them.
 """
 
 import hashlib
@@ -69,6 +70,112 @@ BAD = [
 ]
 
 
+# Manifests, format 1 (SPEC.md section 9). Each case names the files to
+# create (path and content), the paths given to the builder, and whether
+# --raw is on. Paths here use "/" only.
+MANIFESTS = [
+    ("text, CRLF and binary",
+     [("a.txt", "hello\n"), ("b.txt", "hello\r\n"), ("img.bin", b"\x89PNG\r\n\x1a\n\x00\xff")],
+     ["."], False),
+    ("raw stamps every file sha256",
+     [("a.txt", "hello\n"), ("b.txt", "hello\r\n"), ("img.bin", b"\x89PNG\r\n\x1a\n\x00\xff")],
+     ["."], True),
+    ("sorted by path bytes",
+     [("z", "z"), ("a/b", "ab"), ("a.txt", "a."), ("a-b", "a-"), ("B.md", "B"), ("\u00e9.txt", "e")],
+     ["."], False),
+    (".git skipped, files listed once",
+     [("src/x.rs", "fn x() {}\n"), (".git/config", "[core]\n"), ("src/.git", "gitdir: ../.git\n"),
+      ("docs/a.md", "# A\n"), ("docs/b.md", "# B\n")],
+     ["src", "./src/x.rs", "docs/a.md", "docs//a.md"], False),
+    ("empty and whitespace-only files share the empty c1 stamp",
+     [("e", ""), ("w", " \t\r\n\n")],
+     ["e", "w"], False),
+    ("a file that is not UTF-8 is stamped sha256",
+     [("latin1.txt", b"caf\xe9\n"), ("utf8.txt", "caf\u00e9\n")],
+     ["."], False),
+    ("spaces inside a path are kept",
+     [("my notes/to  do.md", "- [ ] ship\n")],
+     ["my notes"], False),
+]
+
+BAD_PATHS = [
+    ("absolute path", "/etc/hosts"),
+    ("dot-dot component", "a/../b"),
+    ("dot-dot alone", ".."),
+    ("line feed in a path", "a\nb"),
+    ("carriage return in a path", "a\rb"),
+    ("trailing space", "notes "),
+    ("empty path", ""),
+]
+
+
+def manifest_path(given: str) -> str:
+    if given == "" or given.startswith("/"):
+        raise ValueError(given)
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in given) or "\\" in given:
+        raise ValueError(given)
+    segs = []
+    for seg in given.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            raise ValueError(given)
+        segs.append(seg)
+    out = "/".join(segs)
+    if out.endswith(" "):
+        raise ValueError(given)
+    return out
+
+
+def file_stamp(data: bytes, raw: bool) -> str:
+    if not raw:
+        try:
+            return stamp("sha256-c1", c1(data))
+        except UnicodeDecodeError:
+            pass
+    return stamp("sha256", data)
+
+
+def build_manifest(files: dict, inputs: list, raw: bool) -> str:
+    chosen = set()
+    for given in inputs:
+        rel = manifest_path(given)
+        if rel in files:
+            chosen.add(rel)
+            continue
+        prefix = rel + "/" if rel else ""
+        for path in files:
+            if path.startswith(prefix) and ".git" not in path[len(prefix):].split("/"):
+                chosen.add(path)
+    lines = [f"{file_stamp(files[p], raw)}  {p}\n" for p in sorted(chosen, key=lambda p: p.encode("utf-8"))]
+    return "".join(lines)
+
+
+def file_entry(path: str, content) -> dict:
+    if isinstance(content, str):
+        return {"path": path, "input": content}
+    return {"path": path, "input_hex": content.hex()}
+
+
+def manifest_cases() -> list:
+    cases = []
+    for name, files, inputs, raw in MANIFESTS:
+        data = {p: (c.encode("utf-8") if isinstance(c, str) else c) for p, c in files}
+        text = build_manifest(data, inputs, raw)
+        cases.append({"name": name, "files": [file_entry(p, c) for p, c in files],
+                      "paths": inputs, "raw": raw, "manifest": text,
+                      "stamp": stamp("sha256-c1", c1(text.encode("utf-8")))})
+    for name, given in BAD_PATHS:
+        try:
+            manifest_path(given)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit(f"{name}: expected the path to be refused")
+        cases.append({"name": name, "paths": [given], "error": "bad-path"})
+    return cases
+
+
 def main() -> None:
     cases = []
     for name, text in TEXT:
@@ -94,6 +201,10 @@ def main() -> None:
                  "as JSON strings; byte cases give input_hex. Every case must produce stamp, "
                  "or fail with error."),
         "cases": cases,
+        "manifest_note": ("Manifests, format 1 (SPEC.md section 9). Create files (input or "
+                          "input_hex) under an empty root, build a manifest of paths (raw: "
+                          "--raw), and get exactly manifest and stamp, or fail with error."),
+        "manifests": manifest_cases(),
     }
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors.json")
     with open(path, "w", encoding="ascii", newline="\n") as f:
@@ -102,6 +213,10 @@ def main() -> None:
         f.write(f'  "note": {json.dumps(doc["note"])},\n')
         f.write('  "cases": [\n')
         f.write(",\n".join("    " + json.dumps(c, ensure_ascii=True) for c in cases))
+        f.write("\n  ],\n")
+        f.write(f'  "manifest_note": {json.dumps(doc["manifest_note"])},\n')
+        f.write('  "manifests": [\n')
+        f.write(",\n".join("    " + json.dumps(c, ensure_ascii=True) for c in doc["manifests"]))
         f.write("\n  ]\n}\n")
 
 

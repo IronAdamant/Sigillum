@@ -36,6 +36,34 @@ A stamp names its scheme, so it can always be rechecked:
   the same meaning as an OCI digest, for binary files or when every byte
   matters.
 
+## Manifests
+
+A manifest stamps many files at once, one `sha256sum`-style line each,
+sorted, with one stamp for the whole set:
+
+```sh
+$ sigillum manifest docs src/lib.rs
+sha256-c1:...  docs/EMBEDDING.md
+sha256-c1:...  docs/PERFORMANCE.md
+sha256-c1:...  docs/WIRING.md
+sha256-c1:...  src/lib.rs
+$ sigillum manifest docs src/lib.rs > delivered.txt
+$ sigillum manifest --stamp docs src/lib.rs
+sha256-c1:...
+$ sigillum verify --manifest delivered.txt
+OK  docs/EMBEDDING.md
+OK  docs/PERFORMANCE.md
+OK  docs/WIRING.md
+OK  src/lib.rs
+```
+
+Text files get `sha256-c1`, binary files `sha256` (`--raw`: `sha256` for
+all). Directories are walked, skipping `.git`; symbolic links are refused, so
+list files explicitly when a tree has them (`git ls-files -z | sigillum
+manifest --files-from -`). `verify --manifest` prints `OK`, `MISMATCH` or
+`MISSING` per file and exits 1 on any failure. The format is SPEC.md section
+9, with its own conformance vectors.
+
 A stamp proves content has not changed since it was stamped. It does not
 prove who stamped it, so keep expected stamps somewhere the content's
 editor cannot also rewrite.
@@ -53,8 +81,9 @@ cargo install --locked --git https://github.com/IronAdamant/Sigillum
 ## MCP
 
 Run `sigillum-mcp` (or `sigillum mcp`). Tools: `sigillum_hash`,
-`sigillum_verify`, `sigillum_canonicalise`. Hash and verify take a batch
-(`items`). All three are read-only.
+`sigillum_verify`, `sigillum_canonicalise`, `sigillum_manifest` and
+`sigillum_verify_manifest`. Hash and verify take a batch (`items`). All five
+are read-only.
 
 ```json
 { "mcpServers": { "sigillum": { "command": "sigillum-mcp" } } }
@@ -64,7 +93,9 @@ Run `sigillum-mcp` (or `sigillum mcp`). Tools: `sigillum_hash`,
 
 Std-only crates that take no dependencies copy one file,
 `src/sigillum_core.rs`, and test the copy: see
-[docs/EMBEDDING.md](docs/EMBEDDING.md).
+[docs/EMBEDDING.md](docs/EMBEDDING.md). `sigillum embed-check
+src/sigillum_core.rs` says whether a copy is the latest released core
+(`current (0.3.0)`), an older one, or not a released core at all.
 
 ## Other implementations
 
@@ -77,7 +108,11 @@ writes them. An implementation that passes every vector matches Sigillum.
 ```sh
 cargo build --release --locked
 cargo test --locked
+cargo run --release --example bench
 ```
+
+Throughput and memory: [docs/PERFORMANCE.md](docs/PERFORMANCE.md). About
+200 MB/s; `--raw` streams, so it hashes a file of any size in a few MB.
 
 ## Inside Mem-Harness
 
@@ -85,7 +120,9 @@ Standalone, Sigillum is stateless. In Mem-Harness it is the integrity
 primitive: Libellus stamps each note, Relatum carries a note's ID and
 expected stamp on handoff, and CoordinationHub owns the ID to current-stamp
 registry and the plan state, so an agent working from a stale copy is
-stopped by a mismatch before it acts.
+stopped by a mismatch before it acts. Mem-Harness also runs Sigillum as a
+backend, so agents can hash, verify and build manifests; `sigillum ready
+--json` answers its readiness check (always ready: there is no store).
 
 ## Licence
 
