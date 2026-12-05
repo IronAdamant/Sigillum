@@ -35,11 +35,15 @@ cargo build --release --locked
 
 ## Layout
 
-- `src/sha256.rs` SHA-256. `src/canon.rs` the canonical forms (`Scheme`).
-- `src/lib.rs` `Stamp`, `hash`, `verify`.
+- `src/sigillum_core.rs` the whole core: SHA-256, the canonical forms
+  (`Scheme`), `Stamp`, `hash`, `verify`. Self-contained (std only, no
+  `crate::`): other crates copy it verbatim (`docs/EMBEDDING.md`). Any change
+  to it needs a new line in `conformance/core-stamps.txt` (`tests/core_file.rs`).
+- `src/lib.rs` re-exports the core.
 - `src/tools.rs` the MCP tool table. `src/mcp.rs` the server.
   `src/json.rs` bounded JSON (shared with Libellus).
 - `src/cli.rs` the command line.
 - `conformance/vectors.json` the test vectors; `conformance/generate.py`
   the independent implementation that writes them.
+- `docs/WIRING.md` the Mem-Harness wiring design. `docs/EMBEDDING.md`.
 - `npm/` the launcher and platform packages. `server.json` the MCP Registry entry.

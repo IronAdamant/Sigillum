@@ -60,6 +60,12 @@ Run `sigillum-mcp` (or `sigillum mcp`). Tools: `sigillum_hash`,
 { "mcpServers": { "sigillum": { "command": "sigillum-mcp" } } }
 ```
 
+## Embedding
+
+Std-only crates that take no dependencies copy one file,
+`src/sigillum_core.rs`, and test the copy: see
+[docs/EMBEDDING.md](docs/EMBEDDING.md).
+
 ## Other implementations
 
 `conformance/vectors.json` holds the test vectors, and
