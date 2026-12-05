@@ -1,0 +1,28 @@
+{
+  "name": "@iron_adamant/sigillum",
+  "version": "0.1.0",
+  "description": "Launcher for the Sigillum binary: canonicalise, SHA-256 and verify content. The Rust build has no npm dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IronAdamant/Sigillum.git"
+  },
+  "mcpName": "io.github.IronAdamant/sigillum",
+  "bin": {
+    "sigillum": "bin/sigillum.js",
+    "sigillum-mcp": "bin/sigillum-mcp.js"
+  },
+  "files": [
+    "bin"
+  ],
+  "optionalDependencies": {
+    "@iron_adamant/sigillum-linux-x64": "0.1.0",
+    "@iron_adamant/sigillum-linux-arm64": "0.1.0",
+    "@iron_adamant/sigillum-darwin-x64": "0.1.0",
+    "@iron_adamant/sigillum-darwin-arm64": "0.1.0",
+    "@iron_adamant/sigillum-windows-x64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,8 +1,9 @@
 //! Sigillum: canonicalise content, SHA-256 it, and verify it later.
 //!
 //! The core is stateless: [`canonicalise`], [`hash`] and [`verify`]. A hash is
-//! written as a stamp, `<scheme>:<64 lowercase hex>`, so the canonical form it
-//! was made under travels with it. `SPEC.md` is the authority.
+//! written as a stamp, `<scheme>:<64 lowercase hex>` (`sha256-c1:...` for
+//! text, `sha256:...` for raw bytes), so the canonical form it was made under
+//! travels with it. `SPEC.md` is the authority.
 
 pub mod canon;
 pub mod cli;
@@ -44,7 +45,7 @@ impl Stamp {
     pub fn parse(text: &str) -> Result<Stamp, StampError> {
         let Some((name, hex)) = text.trim().split_once(':') else {
             return Err(StampError(format!(
-                "not a stamp: {text:?} (expected <scheme>:<64 hex>, for example c1:...)"
+                "not a stamp: {text:?} (expected <scheme>:<64 hex>, for example sha256-c1:...)"
             )));
         };
         let Some(scheme) = Scheme::from_name(name) else {
@@ -61,7 +62,7 @@ impl Stamp {
     }
 
     /// Like [`Stamp::parse`], but bare 64-digit hex (no scheme) is read under
-    /// `bare`. For interop with plain `sha256sum` output (`raw`).
+    /// `bare`. For interop with plain `sha256sum` output (`sha256`).
     pub fn parse_or_bare(text: &str, bare: Scheme) -> Result<Stamp, StampError> {
         let t = text.trim();
         if !t.contains(':') {

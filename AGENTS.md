@@ -8,11 +8,14 @@ program). `SPEC.md` is the authority for the canonical forms and stamps.
 
 - `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]` stay empty;
   `tests/zero_deps.rs` checks it. Do not add a crate.
-- A released canonical form never changes. A new rule is a new scheme (`c2`)
-  added beside the old ones, with its own cases in `conformance/vectors.json`.
-  Never edit an existing case's `canonical` or `stamp`.
-- Reference digests for new vectors come from an independent SHA-256
-  (`shasum -a 256`, Python `hashlib`), not from this crate.
+- Schemes `sha256-c1` and `sha256` are frozen. A new rule is a new scheme
+  (`sha256-c2`) added beside the old ones. Never change what an existing
+  scheme produces.
+- `conformance/vectors.json` is append-only and is written by
+  `conformance/generate.py` (independent Python, `hashlib`), never by this
+  crate. Add new cases at the end of its lists.
+- Read SPEC.md section 1 before proposing a normalisation: only differences
+  tools introduce constantly *and* that carry no meaning may be merged.
 - Invalid UTF-8 under c1 is an error, never a lossy conversion. An unknown
   scheme is an error, never a mismatch.
 - The core is stateless: no registry, no files written. The ID to stamp
@@ -37,4 +40,6 @@ cargo build --release --locked
 - `src/tools.rs` the MCP tool table. `src/mcp.rs` the server.
   `src/json.rs` bounded JSON (shared with Libellus).
 - `src/cli.rs` the command line.
-- `conformance/vectors.json` the language-neutral test vectors.
+- `conformance/vectors.json` the test vectors; `conformance/generate.py`
+  the independent implementation that writes them.
+- `npm/` the launcher and platform packages. `server.json` the MCP Registry entry.

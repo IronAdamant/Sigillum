@@ -1,22 +1,25 @@
 //! The canonical forms. `SPEC.md` is the authority; this file implements it.
 //!
-//! `c1` (text): strict UTF-8, leading BOMs dropped, CRLF and lone CR read
+//! `sha256-c1` (text, c1 for short): strict UTF-8, leading BOMs dropped, CRLF and lone CR read
 //! as LF, trailing spaces and tabs removed from every line, trailing blank
 //! lines removed, then exactly one LF at the end unless the result is empty.
 //!
-//! `raw`: the bytes unchanged.
+//! `sha256` (raw bytes): the bytes unchanged, so the digest is the one
+//! `sha256sum` and OCI digests give.
 //!
 //! A canonical form is frozen once released. A change is a new scheme name
-//! (`c2`), never an edit to `c1`, so every stamp ever written stays checkable.
+//! (`sha256-c2`), never an edit to c1, so every stamp ever written stays
+//! checkable.
 
 use std::fmt;
 
-/// A canonical form. The name is the prefix of a stamp.
+/// A canonical form together with its hash function. The name is the prefix
+/// of a stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scheme {
-    /// Text canonical form, version 1.
+    /// SHA-256 of the c1 text canonical form.
     C1,
-    /// The bytes exactly as given.
+    /// SHA-256 of the bytes exactly as given.
     Raw,
 }
 
@@ -25,13 +28,29 @@ impl Scheme {
 
     pub fn name(self) -> &'static str {
         match self {
+            Scheme::C1 => "sha256-c1",
+            Scheme::Raw => "sha256",
+        }
+    }
+
+    /// The short name used in arguments: `c1` or `raw`.
+    pub fn short(self) -> &'static str {
+        match self {
             Scheme::C1 => "c1",
             Scheme::Raw => "raw",
         }
     }
 
+    /// The scheme a stamp prefix names. Exact: no aliases, no case folding.
     pub fn from_name(name: &str) -> Option<Scheme> {
         Scheme::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// The scheme an argument names: the full name or the short one.
+    pub fn from_arg(arg: &str) -> Option<Scheme> {
+        Scheme::ALL
+            .into_iter()
+            .find(|s| s.name() == arg || s.short() == arg)
     }
 }
 
@@ -47,7 +66,7 @@ impl fmt::Display for CanonError {
         match self {
             CanonError::NotUtf8 { offset } => write!(
                 f,
-                "not valid UTF-8 (first bad byte at offset {offset}); use the raw scheme for binary content"
+                "not valid UTF-8 (first bad byte at offset {offset}); hash binary content as raw bytes (scheme sha256)"
             ),
         }
     }

@@ -13,10 +13,12 @@ Usage:
   sigillum mcp                          run the stdio MCP server (same as sigillum-mcp)
   sigillum help | --version
 
-A stamp is <scheme>:<64 hex>. Schemes: c1 (text: UTF-8, LF line endings,
-no trailing spaces or tabs, one final newline) and raw (bytes unchanged).
---raw hashes bytes exactly; verify takes the scheme from the stamp, and
---raw only says how to read a bare 64-hex digest (as from sha256sum).
+A stamp is <scheme>:<64 hex>. Schemes:
+  sha256-c1  text, the default: UTF-8, LF line endings, no trailing spaces
+             or tabs, one final newline (SPEC.md, c1)
+  sha256     raw bytes, unchanged (--raw); same digest as sha256sum
+verify takes the scheme from the stamp; --raw only says how to read a bare
+64-hex digest (as from sha256sum).
 
 Exit status: 0 ok or match, 1 mismatch, 2 error.
 ";

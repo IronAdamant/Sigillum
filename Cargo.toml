@@ -11,6 +11,7 @@ publish = false
 description = "Canonicalise, SHA-256 and verify content. std only."
 readme = "README.md"
 autobins = false
+default-run = "sigillum"
 
 [dependencies]
 

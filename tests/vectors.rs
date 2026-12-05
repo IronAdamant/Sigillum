@@ -51,6 +51,13 @@ fn incremental_matches_one_shot() {
     }
 }
 
+fn unhex(h: &str) -> Vec<u8> {
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+        .collect()
+}
+
 #[test]
 fn conformance_vectors() {
     let text = std::fs::read_to_string(concat!(
@@ -60,20 +67,41 @@ fn conformance_vectors() {
     .unwrap();
     let doc = json::parse(&text).unwrap();
     let cases = doc.get("cases").and_then(Value::as_array).unwrap();
-    assert!(cases.len() >= 10);
+    assert!(cases.len() >= 30);
+    let field = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).map(str::to_string);
     for c in cases {
-        let name = c.get("name").and_then(Value::as_str).unwrap();
-        let scheme = Scheme::from_name(c.get("scheme").and_then(Value::as_str).unwrap()).unwrap();
-        let input = c.get("input").and_then(Value::as_str).unwrap().as_bytes();
-        let canonical = c
-            .get("canonical")
-            .and_then(Value::as_str)
-            .unwrap()
-            .as_bytes();
-        let stamp = Stamp::parse(c.get("stamp").and_then(Value::as_str).unwrap()).unwrap();
-        assert_eq!(canonicalise(input, scheme).unwrap(), canonical, "{name}");
-        assert_eq!(hash(input, scheme).unwrap(), stamp, "{name}");
-        assert!(verify(input, &stamp).unwrap().matches, "{name}");
+        let name = field(c, "name").unwrap();
+        let scheme = Scheme::from_name(&field(c, "scheme").unwrap()).unwrap();
+        let input = match (field(c, "input"), field(c, "input_hex")) {
+            (Some(t), None) => t.into_bytes(),
+            (None, Some(h)) => unhex(&h),
+            _ => panic!("{name}: input or input_hex"),
+        };
+        if let Some(err) = field(c, "error") {
+            assert_eq!(err, "not-utf8", "{name}");
+            assert!(
+                matches!(
+                    canonicalise(&input, scheme),
+                    Err(CanonError::NotUtf8 { .. })
+                ),
+                "{name}"
+            );
+            continue;
+        }
+        if let Some(canonical) = field(c, "canonical") {
+            assert_eq!(
+                canonicalise(&input, scheme).unwrap(),
+                canonical.as_bytes(),
+                "{name}"
+            );
+        }
+        let stamp = Stamp::parse(&field(c, "stamp").unwrap()).unwrap();
+        assert_eq!(hash(&input, scheme).unwrap(), stamp, "{name}");
+        assert_eq!(
+            hash(&input, scheme).unwrap().to_string(),
+            field(c, "stamp").unwrap()
+        );
+        assert!(verify(&input, &stamp).unwrap().matches, "{name}");
     }
 }
 
@@ -82,17 +110,24 @@ fn stamps() {
     let s = hash(b"hello", Scheme::C1).unwrap();
     let text = s.to_string();
     assert_eq!(Stamp::parse(&text).unwrap(), s);
-    assert_eq!(
-        Stamp::parse(&text.to_uppercase().replacen("C1", "c1", 1)).unwrap(),
-        s
-    );
+    let upper = format!("sha256-c1:{}", text["sha256-c1:".len()..].to_uppercase());
+    assert_eq!(Stamp::parse(&upper).unwrap(), s);
+    // Scheme names are exact: no case folding, no short aliases in a stamp.
+    assert!(Stamp::parse(&text.to_uppercase()).is_err());
+    assert!(Stamp::parse(&text.replacen("sha256-c1", "c1", 1)).is_err());
     assert_eq!(Stamp::parse(&format!("  {text}\n")).unwrap(), s);
     assert!(Stamp::parse(&text.replacen("c1", "c2", 1))
         .unwrap_err()
         .0
         .contains("unknown scheme"));
-    assert!(Stamp::parse("c1:abc").is_err());
-    assert!(Stamp::parse(&format!("c1:{}", "g".repeat(64))).is_err());
+    assert!(Stamp::parse("sha256-c1:abc").is_err());
+    assert!(Stamp::parse(&format!("sha256:{}", "g".repeat(64))).is_err());
+    assert_eq!(
+        text,
+        "sha256-c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+    );
+    let raw = hash(b"hello", Scheme::Raw).unwrap().to_string();
+    assert!(raw.starts_with("sha256:"), "{raw}");
     let bare = sigillum::sha256::hex(&s.digest);
     assert!(Stamp::parse(&bare).is_err());
     assert_eq!(Stamp::parse_or_bare(&bare, Scheme::C1).unwrap(), s);

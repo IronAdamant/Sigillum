@@ -4,7 +4,7 @@ use sigillum::json::{self, Value};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-const HELLO: &str = "c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
+const HELLO: &str = "sha256-c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
 
 fn session(lines: &[String]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sigillum-mcp"))

@@ -35,14 +35,12 @@ const PATH: Param = Param {
 const SCHEME: Param = Param {
     name: "scheme",
     kind: "string",
-    description:
-        "Canonical form: c1 (text, the default) or raw (bytes unchanged, for binary files).",
+    description: "c1 (text, the default; stamps read sha256-c1:) or raw (bytes unchanged, for binary files; stamps read sha256:). Full names also accepted.",
 };
 const EXPECTED: Param = Param {
     name: "expected",
     kind: "string",
-    description:
-        "The stamp to check against, <scheme>:<64 hex>. Bare 64 hex is read under `scheme`.",
+    description: "The stamp to check against, such as sha256-c1:<64 hex>. Bare 64 hex is read under `scheme`.",
 };
 const ITEMS: Param = Param {
     name: "items",
@@ -53,7 +51,7 @@ const ITEMS: Param = Param {
 pub static TOOLS: &[Tool] = &[
     Tool {
         name: "sigillum_hash",
-        description: "Canonicalise content (or a file) and SHA-256 it. Returns a stamp, <scheme>:<64 hex>, to store next to the content and check later with sigillum_verify.",
+        description: "Canonicalise content (or a file) and SHA-256 it. Returns a stamp (sha256-c1:<64 hex> for text, sha256:<64 hex> for raw) to store next to the content and check later with sigillum_verify.",
         params: &[CONTENT, PATH, SCHEME, ITEMS],
         run: run_hash,
     },
@@ -65,7 +63,7 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sigillum_canonicalise",
-        description: "Return the exact text that sigillum_hash hashes under c1, and whether it differs from the input. For debugging a surprising mismatch.",
+        description: "Return the exact text that sigillum_hash hashes under c1 (sha256-c1), and whether it differs from the input. For debugging a surprising mismatch.",
         params: &[CONTENT],
         run: run_canonicalise,
     },
@@ -140,7 +138,7 @@ fn scheme_of(args: &Value) -> Result<Scheme, String> {
     match args.get("scheme").and_then(Value::as_str) {
         None => Ok(Scheme::C1),
         Some(n) => {
-            Scheme::from_name(n).ok_or_else(|| format!("unknown scheme {n:?}; use c1 or raw"))
+            Scheme::from_arg(n).ok_or_else(|| format!("unknown scheme {n:?}; use c1 or raw"))
         }
     }
 }
@@ -235,7 +233,7 @@ fn verify_one(args: &Value) -> Result<Value, String> {
     if args.get("scheme").is_some() && expected.scheme != scheme {
         return Err(format!(
             "scheme {} does not agree with the stamp's {}",
-            scheme.name(),
+            scheme.short(),
             expected.scheme.name()
         ));
     }

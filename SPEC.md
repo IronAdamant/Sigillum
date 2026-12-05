@@ -1,80 +1,119 @@
 # Sigillum specification
 
-Status: c1 and raw are defined here. c1 is proposed as frozen with the first
-public release (0.1.0). Until then it may still change; after it, never.
+Version 1. Frozen from release 0.1.0: the schemes `sha256-c1` and `sha256`
+defined here never change. A different rule is a new scheme (section 5).
 
-This file is the authority. `src/canon.rs` implements it and
-`conformance/vectors.json` checks it. Another implementation matches
-Sigillum when it passes every case in that file.
+This file is the authority. `src/canon.rs` implements it.
+`conformance/vectors.json` checks it; `conformance/generate.py` is a second,
+independent implementation that writes those vectors. Another implementation
+matches Sigillum when it passes every case in that file.
 
-## 1. Stamps
+## 1. Principle
 
-A stamp records a digest and the canonical form it was made under:
+Every rule below follows one test. A **false mismatch** (content judged
+changed when it was not) costs one re-read. A **false match** (content judged
+unchanged when it was not) lets an agent act on the wrong thing, silently.
+So a canonical form may only merge differences that tools and platforms
+introduce constantly *and* that carry no meaning in notes, plans, summaries
+and handoffs. Anything that fails either half is kept, and costs at most a
+re-read.
+
+## 2. Stamps
+
+A stamp records a digest and the scheme it was made under:
 
 ```
 <scheme>:<digest>
 ```
 
-- `scheme` is a canonical form name from section 2: `c1` or `raw`.
-- `digest` is the SHA-256 (FIPS 180-4) of the canonical bytes, as 64 hex
-  digits. Writers emit lower case. Readers accept upper case.
+- `scheme` is a name from section 3: `sha256-c1` or `sha256`. Names are
+  exact: lower case, no aliases.
+- `digest` is the SHA-256 (FIPS 180-4) of the scheme's canonical bytes, as
+  64 hex digits. Writers emit lower case. Readers accept upper case.
 - Readers ignore whitespace around the whole stamp, and nothing else.
 
-Example: `c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03`
-is the stamp of `hello` (and of `hello\n`, `hello\r\n`, `hello  \n\n`).
+Examples:
 
-Store the full stamp, never the bare digest: the scheme is what lets a reader
-recheck it in ten years.
+```
+sha256-c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
+sha256:cd2eca3535741f27a8ae40c31b0c41d4057a7a7b912b33b9aed86485d1c84676
+```
 
-A bare 64-hex digest (as from `sha256sum`) is accepted only where the caller
-names the scheme to read it under. Without that it is an error.
+The first is the stamp of the text `hello` (and of `hello\n`, `hello\r\n`,
+`hello  \n\n`). The second is the stamp of the exact bytes `hello\r\n`.
 
-## 2. Canonical forms
+Why this shape:
 
-### 2.1 `c1`: text
+- The scheme names the hash function and the canonical form together, so a
+  stamp is self-describing to a person or an agent that has never read this
+  file, and a stamp written today can be rechecked in ten years.
+- `sha256:<hex>` means "SHA-256 of these exact bytes", the same meaning as an
+  OCI or Docker digest and the output of `sha256sum`. Anyone can check one
+  without Sigillum.
+- `sha256-c1:` is deliberately different, so a canonicalised text stamp can
+  never be mistaken for a plain file digest and wrongly reported as drift by
+  `sha256sum`.
+- Store the full stamp, never the bare digest. A bare 64-hex digest is
+  accepted only where the caller names the scheme to read it under.
+
+## 3. Schemes
+
+### 3.1 `sha256-c1`: text (c1 for short)
 
 The input is a sequence of bytes. In order:
 
-1. **Encoding.** The input must be valid UTF-8. If it is not, there is no
-   c1 form: this is an error, never a lossy conversion, so two different
-   inputs can never be made to collide. Binary content uses `raw`.
-2. **Byte order marks.** Remove every U+FEFF (bytes `EF BB BF`) at the very
-   start. A U+FEFF anywhere else is content and is kept.
+1. **Encoding.** The input must be valid UTF-8 (overlong forms, encoded
+   surrogates and truncated sequences are invalid). If it is not, there is
+   no c1 form: this is an error, never a lossy conversion, because a lossy
+   conversion makes different inputs collide. Binary content uses `sha256`.
+2. **Byte order marks.** Remove every U+FEFF at the very start. A U+FEFF
+   anywhere else is content and is kept.
 3. **Lines.** Split into lines. Each of CR LF, a lone LF and a lone CR ends a
-   line. CR LF counts as one line ending, not two.
+   line (as XML 1.0 section 2.11 does). CR LF counts as one line ending.
 4. **Trailing whitespace.** From the end of each line, remove U+0020 (space)
-   and U+0009 (tab). No other character counts as whitespace here: a
-   no-break space, form feed or vertical tab is content.
+   and U+0009 (tab). No other character counts: a no-break space, form
+   feed, vertical tab, U+0085 or U+2028 is content.
 5. **Trailing blank lines.** Remove every line at the end that is empty after
    step 4.
 6. **Join.** If no lines remain, the canonical form is empty (zero bytes).
    Otherwise join the lines with LF and add one LF at the end.
 
-What c1 deliberately keeps:
+c1 is idempotent: c1(c1(x)) = c1(x).
 
-- leading whitespace and indentation, and tabs (never expanded);
-- blank lines at the start and between lines;
-- letter case, and every character not named above;
-- Unicode as written: there is **no Unicode normalisation** (NFC). `e` +
-  combining acute and the single character `e-acute` hash differently.
-  Normalisation needs the Unicode tables, which change between Unicode
-  versions; a canonical form must not.
+Why each rule passes the test in section 1:
 
-Consequences worth knowing:
+| difference merged | introduced by | meaning in notes and plans |
+|---|---|---|
+| CR LF, lone CR vs LF | Windows, git `autocrlf`, editors, copy and paste | none |
+| trailing spaces and tabs | editors and formatters that strip them, LLM output | none, except a Markdown hard break (below) |
+| missing or extra final newline, trailing blank lines | editors, `echo`, heredocs, tool writes | none |
+| leading BOM | Windows editors, some exporters | none |
 
-- Line endings, trailing spaces and tabs, a missing or extra final newline,
-  and a BOM never cause a mismatch. These are what editors, git and
-  operating systems change without anyone meaning to.
-- A Markdown hard line break written as two trailing spaces is removed.
-  Content that depends on trailing whitespace should use `raw`.
-- c1 is idempotent: c1(c1(x)) = c1(x).
+What c1 keeps, and why:
 
-### 2.2 `raw`: bytes
+- **Indentation and tabs**, never expanded: indentation is structure
+  (Markdown lists, YAML, code).
+- **Blank lines at the start and between lines**: paragraph structure.
+- **Unicode exactly as written: no normalisation (NFC or other).** The
+  composed and decomposed forms of e-acute hash differently. Normalisation
+  needs the Unicode tables, which change between Unicode versions; a frozen
+  form cannot depend on a moving table, or two correct implementations
+  built a year apart could disagree. The cost is a false mismatch (a
+  re-read), which section 1 accepts. In practice agents and editors emit
+  composed text, so it is rare.
+- **Every other character**, including control characters and NUL.
+
+Known cost: a Markdown hard line break written as two trailing spaces is
+removed, so moving or removing one does not change the stamp. Content where
+trailing whitespace matters (patches, some Markdown, whitespace-sensitive
+data) should use `sha256`.
+
+### 3.2 `sha256`: bytes
 
 The canonical form is the input unchanged. Use it for binary files and for
 anything where every byte matters.
 
-## 3. Operations
+## 4. Operations
 
 - `canonicalise(content, scheme) -> bytes`
 - `hash(content, scheme) -> stamp`: canonicalise, then SHA-256.
@@ -86,14 +125,27 @@ Verifying against a stamp whose scheme the reader does not know is an
 **error**, not a mismatch. An unknown scheme means a newer canonical form,
 not drifted content, and must not be reported as drift.
 
-## 4. Versioning
+## 5. Versioning
 
-A canonical form never changes once released. A different rule is a new
-scheme name (`c2`), added alongside the old one. Every implementation keeps
-reading every scheme it has ever known, so every stored stamp stays
-checkable.
+A scheme never changes once released. A different rule is a new scheme
+(`sha256-c2`; or `<hash>-c1` if SHA-256 is ever retired) added beside the old
+ones. Every implementation keeps reading every scheme it has ever known, so
+every stored stamp stays checkable. Vectors in `conformance/vectors.json`
+are append-only.
 
-## 5. Interfaces
+## 6. What a stamp proves
+
+A stamp proves that content is byte-for-byte (after canonicalisation) what
+was stamped. It does not prove who stamped it: anyone who can change the
+content can also compute a new stamp. A stamp detects drift and tampering
+only when the expected stamp comes from somewhere the content's editor
+cannot also rewrite. Inside Mem-Harness that place is CoordinationHub's
+registry. Sigillum is not a signature or a MAC.
+
+SHA-256 has no known practical collision or preimage attack, so two
+different canonical forms with the same stamp are not a practical concern.
+
+## 7. Interfaces
 
 ### Command line
 
@@ -105,26 +157,31 @@ sigillum canon [FILE]                 the c1 bytes
 sigillum mcp                          the MCP server
 ```
 
-Exit status: 0 ok or match, 1 mismatch, 2 error (unreadable file, not UTF-8
-under c1, malformed stamp, unknown scheme, bad arguments).
+`--raw` selects `sha256`. Exit status: 0 ok or match, 1 mismatch, 2 error
+(unreadable file, not UTF-8 under c1, malformed stamp, unknown scheme, bad
+arguments).
 
 ### MCP (stdio, newline-delimited JSON-RPC 2.0)
 
 | tool | arguments | result |
 |---|---|---|
-| `sigillum_hash` | `content` or `path`; `scheme` (default `c1`) | `{"stamp"}` |
+| `sigillum_hash` | `content` or `path`; `scheme` | `{"stamp"}` |
 | `sigillum_verify` | `content` or `path`; `expected`; `scheme` (only for a bare digest) | `{"match","expected","actual"}` |
 | `sigillum_canonicalise` | `content` | `{"canonical","changed"}` |
 
-`sigillum_hash` and `sigillum_verify` also take `items`, a list of argument
-objects (1 to 1000), in place of the top-level arguments. The result is
+`scheme` takes `c1` (the default) or `raw`, or the full names. `sigillum_hash`
+and `sigillum_verify` also take `items`, a list of argument objects (1 to
+1000), in place of the top-level arguments. The result is
 `{"results": [...]}`, and for verify also `"all_match"`. Any bad item fails
 the whole call and names the item. Unknown arguments are errors. A `path` is
-read relative to the server's working folder; a `path` result includes it.
+read relative to the server's working folder, and a `path` result includes
+it.
 
-## 6. Out of scope for the core
+## 8. Out of scope for the core
 
 No state. The core keeps no registry of IDs and stamps, writes no files, and
 assumes no harness. Inside Mem-Harness, CoordinationHub owns the ID to
 current-stamp registry and the plan state; Libellus, Relatum and
-CoordinationHub store stamps made by this spec.
+CoordinationHub store stamps made by this spec. Finer granularity (one stamp
+per entry or per line of a structured document) is a future scheme or a
+caller's choice of what to hash, not a change to c1.

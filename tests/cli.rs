@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-const HELLO: &str = "c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
+const HELLO: &str = "sha256-c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
 
 fn run(args: &[&str], stdin: &[u8]) -> (i32, String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sigillum"))
@@ -49,7 +49,7 @@ fn raw_hash() {
     assert_eq!(code, 0);
     assert_eq!(
         out,
-        "raw:cd2eca3535741f27a8ae40c31b0c41d4057a7a7b912b33b9aed86485d1c84676\n"
+        "sha256:cd2eca3535741f27a8ae40c31b0c41d4057a7a7b912b33b9aed86485d1c84676\n"
     );
 }
 
@@ -62,7 +62,7 @@ fn verify_codes() {
     assert_eq!(code, 1);
     assert!(out.starts_with("MISMATCH"), "{out}");
     assert!(out.contains(&format!("expected {HELLO}")), "{out}");
-    let bare = &HELLO[3..];
+    let bare = &HELLO["sha256-c1:".len()..];
     assert_eq!(run(&["verify", bare], b"hello").0, 0);
     assert_eq!(run(&["verify", "--raw", bare], b"hello").0, 1);
     let (code, _, err) = run(&["verify", &HELLO.replacen("c1", "c9", 1)], b"hello");

@@ -1,0 +1,212 @@
+# Builds the five release binaries, publishes a GitHub Release with checksums,
+# then publishes the npm packages via npm trusted publishing (OIDC).
+# A tag push runs the whole workflow.
+# workflow_dispatch runs only the npm job against an existing release.
+# Nothing in this file runs on a pull request. Do not set NODE_AUTH_TOKEN
+# or NPM_TOKEN on the npm job; a token overrides OIDC and can fail with E404.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GitHub Release tag to publish to npm, such as v1.0.1
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.event_name == 'push'
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: sigillum-linux-x64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: sigillum-linux-arm64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: sigillum-macos-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: sigillum-macos-x64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: sigillum-windows-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.83.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          mkdir -p "dist/${{ matrix.asset }}"
+          cp "target/${{ matrix.target }}/release/sigillum${ext}" \
+             "target/${{ matrix.target }}/release/sigillum-mcp${ext}" \
+             "dist/${{ matrix.asset }}/"
+          tar -C dist -czf "dist/${{ matrix.asset }}.tar.gz" "${{ matrix.asset }}"
+          if command -v sha256sum >/dev/null; then
+            (cd dist && sha256sum "${{ matrix.asset }}.tar.gz" > "${{ matrix.asset }}.sha256")
+          else
+            (cd dist && shasum -a 256 "${{ matrix.asset }}.tar.gz" > "${{ matrix.asset }}.sha256")
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            dist/${{ matrix.asset }}.tar.gz
+            dist/${{ matrix.asset }}.sha256
+
+  github-release:
+    if: github.event_name == 'push'
+    name: GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          cat *.sha256 | sort > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          repo="${GITHUB_REPOSITORY}"
+          notes="Sigillum ${tag}. Verify SHA256SUMS before installing. Binaries: linux x64, linux arm64, macOS x64, macOS arm64, Windows x64. Each archive contains sigillum and sigillum-mcp. npm publish of @iron_adamant/sigillum and the five @iron_adamant/sigillum-<os>-<arch> packages follows this job via trusted publishing (OIDC) in this workflow file. Scoped packages are published with --access public --provenance."
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            echo "release ${tag} already exists"
+            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --repo "$repo" --clobber
+          else
+            gh release create "$tag" dist/*.tar.gz dist/SHA256SUMS --repo "$repo" --title "$tag" --notes "$notes"
+          fi
+
+  npm:
+    name: npm registry
+    needs: github-release
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.github-release.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+          scope: "@iron_adamant"
+      # Node 22 ships npm 10.x. Trusted publishing needs npm >= 11.5.1.
+      - name: Upgrade npm for trusted publishing
+        run: npm install -g npm@^11.5.1 && npm --version
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Download the existing release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG}"
+          case "$tag" in
+            v[A-Za-z0-9._+-]*)
+              case "$tag" in
+                *[!A-Za-z0-9._+-]*) echo "tag has unexpected characters"; exit 1 ;;
+              esac
+              ;;
+            *) echo "tag must look like v1.0.1"; exit 1 ;;
+          esac
+          mkdir -p dist
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          printf '%s\n' "$tag" > dist/release-tag.txt
+      - name: Publish platform packages, then the wrapper
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # setup-node writes an _authToken npmrc entry. A missing or stale
+          # token overrides OIDC and npm then returns E404 on publish.
+          unset NODE_AUTH_TOKEN NPM_TOKEN || true
+          if [ -n "${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "${NPM_CONFIG_USERCONFIG}" ]; then
+            sed -i '/_authToken/d' "${NPM_CONFIG_USERCONFIG}" || true
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$(cat dist/release-tag.txt)"
+          else
+            tag="${REF_NAME}"
+          fi
+          version="${tag#v}"
+          publish() {
+            dir="$1"
+            case "$dir" in
+              ./npm/*) ;;
+              *) echo "refusing to publish a path npm would treat as a git repo: $dir"; exit 1 ;;
+            esac
+            name="$(npm pkg get name --prefix "$dir" | tr -d '"')"
+            if npm view "${name}@${version}" version >/dev/null 2>&1; then
+              echo "${name}@${version} is already published"
+              return 0
+            fi
+            # Scoped packages are restricted unless --access public is set.
+            # The ./ prefix keeps npm from reading npm/<pkg> as github.com/npm/<pkg>.
+            # repository.url is required for provenance. Set it here so a
+            # workflow_dispatch against an older tag still has the field.
+            npm pkg set repository.type=git repository.url="git+https://github.com/IronAdamant/Sigillum.git" --prefix "$dir"
+            npm publish --access public --provenance "$dir"
+          }
+          # GitHub assets keep the macos names. npm packages use darwin, which is
+          # Node's platform id and the os field those packages declare.
+          publish_asset() {
+            asset="$1"
+            pkg="$2"
+            dir="./npm/${pkg}"
+            tar -xzf "dist/${asset}.tar.gz" -C "$dir" --strip-components=1
+            npm pkg set version="${version}" --prefix "$dir"
+            publish "$dir"
+          }
+          publish_asset sigillum-linux-x64 sigillum-linux-x64
+          publish_asset sigillum-linux-arm64 sigillum-linux-arm64
+          publish_asset sigillum-macos-x64 sigillum-darwin-x64
+          publish_asset sigillum-macos-arm64 sigillum-darwin-arm64
+          publish_asset sigillum-windows-x64 sigillum-windows-x64
+          node -e '
+            const fs = require("fs");
+            const path = "npm/sigillum/package.json";
+            const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
+            const version = process.argv[1];
+            pkg.version = version;
+            for (const key of Object.keys(pkg.optionalDependencies || {})) {
+              pkg.optionalDependencies[key] = version;
+            }
+            fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
+          ' "$version"
+          publish ./npm/sigillum
