@@ -3,7 +3,7 @@
 # is checked on crates.io.
 [package]
 name = "sigillum"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.83"
 license = "MIT"
