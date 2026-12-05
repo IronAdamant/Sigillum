@@ -158,6 +158,110 @@ The gate:
   PreToolUse hook) comes first among the in-harness parts. A sub-agent
   resuming superseded work is the drift that has already cost hours.
 
+## Interfaces (exact)
+
+These are the contracts between the repos. Each repo's own docs restate its
+part; a change here is a change to all of them.
+
+### CoordinationHub: group `seals`
+
+New eighth tool group `seals` (all six tools), on by default like the others.
+Table `seals` in the journal, keyed by `ref`:
+`ref, stamp, owner, state, replaced_by?, delivers[], text?, paths[],
+reason?, created_at, updated_at, updated_by`.
+
+- `seal_put {agent_id, items:[{ref, stamp, state?, replaced_by?, delivers?,
+  expect?}]}` -> `{"sealed":[{ref, stamp, state, owner}]}`.
+  - `ref` is `<tool>:<reference>`: tool a slug, reference at most 200 chars,
+    no whitespace. `plan:` refs are refused here (plan tools only).
+  - `stamp` must parse as a Sigillum stamp (embedded core).
+  - New ref: owner = `agent_id`. Existing ref: only its owner, an ancestor of
+    the owner (hub lineage) or a root agent may change it; anyone else gets an
+    error naming the owner.
+  - `expect`: when given, the stored stamp must equal it, else error with the
+    current stamp (compare-and-set).
+  - `state` `open` (default), `done` or `superseded`. `superseded` needs
+    `replaced_by` (a ref). `done` needs `delivers`: a non-empty list of
+    `<ref>@<stamp>`. Each `file:` deliverable is hashed now and must match,
+    else error naming the file and its actual stamp.
+  - All items are checked first; one bad item writes none.
+- `seal_check {items:[{ref, stamp?}]}` ->
+  `{"results":[{ref, status, stamp?, owner?, state?, replaced_by?,
+  updated_by?, delivers_changed?}]}`, `status` one of `current`, `stale`,
+  `superseded`, `unknown`. A `file:` ref with no `stamp` is hashed by the hub
+  and compared with the seal. For a `done` seal, `delivers_changed` lists
+  `file:` deliverables whose current stamp differs (omitted when none).
+- `seal_ls {owner?, state?, prefix?, limit?}` -> `{"seals":[...], "more"?}`,
+  newest first, default limit 200.
+- `plan_set {agent_id, objective?, next_step?, expect?}` ->
+  `plan_get` reply. Only a root agent (no parent in lineage) may call it.
+  `expect` is a plan stamp (compare-and-set).
+- `plan_supersede {agent_id, slug, paths?, replaced_by?, reason?, lift?,
+  expect?}` -> `plan_get` reply. Root agents only. Marks the area
+  `plan:superseded/<slug>`: `paths` are project-relative globs (`*` within a
+  segment, `**` across segments, `?` one char), `replaced_by` and `reason`
+  required. `lift: true` removes the mark.
+- `plan_get {}` -> `{"objective", "next_step", "superseded":[{slug, paths,
+  replaced_by, reason, owner, updated_at}], "plan_stamp", "updated_at"}`.
+  `plan_stamp` is the `sha256-c1` stamp of the canonical plan text:
+  `objective: <text>\nnext: <text>\n` then one line per superseded slug in
+  slug order, `superseded <slug>: paths=<p1>,<p2>; replaced_by=<ref>;
+  reason=<text>\n`.
+
+Gate:
+
+- `acquire_lock` on a path under a superseded area is refused:
+  `{"acquired": false, "superseded": "<slug>", "replaced_by", "reason",
+  "error": "paused: do not resume; replaced by <ref> (<reason>)"}`. So the
+  hub's own PreToolUse hook denies such writes with no further change.
+- New command `coordinationhub gate PATH --agent-id AGENT [--json]`: changes
+  nothing (no lock taken, no agent registered). Exit 0 allow; exit 1 deny with
+  the reason on stdout (JSON `{"allow": false, "reason", "superseded"?,
+  "locked_by"?}` with `--json`). Denies a superseded path, or a path locked
+  by another agent. Used by the Mem-Harness PreToolUse hook.
+- The private SHA-256 in `hooks.rs` is replaced by the embedded core
+  (`src/sigillum_core.rs`, copied per docs/EMBEDDING.md).
+
+### Libellus
+
+- Frontmatter key `stamp` (optional on read, always written): the `sha256-c1`
+  stamp of the note file text with the `stamp:` line removed. Written by
+  note, resolve and promote; the `promoted` update re-stamps.
+- `libellus_get`, `libellus_ls` (and their CLI): each note gains
+  `"stamp"` (the stored one) and `"drifted": true` when the file no longer
+  matches it. Notes without `stamp` are read as before, without `drifted`.
+- `libellus_note` and `libellus_resolve` replies include each note's `ref`
+  (`libellus:<agent>/<id>`) and `stamp`. `libellus_promote`'s reply includes
+  the Relatum `ref` (`relatum:<id>`) and that note's computed stamp.
+- `libellus check` and doctor report drifted notes (a warning, not an error).
+- Promote writes `source: libellus:<agent>/<id>` and `stamp:` into the
+  Relatum note's frontmatter (the latter being the Libellus note's stamp at
+  promotion, as `source_stamp`).
+
+### Relatum
+
+- Each note's stamp is computed on read: the `sha256-c1` stamp of the whole
+  note file. Not stored.
+- `relatum_get` and `relatum_ls` return `"stamp"` per note (`ls` only when it
+  already reads the file, i.e. with `include_bodies`).
+- `relatum_get` takes `expect` (a stamp): the reply gains
+  `"changed_since_brief": true` and `"expected"` when the current stamp
+  differs. A malformed or unknown-scheme `expect` is an error.
+- `relatum_new`, `relatum_edit`, `relatum_supersede` replies include each
+  written note's `ref` (`relatum:<id>`) and `stamp`.
+- `source` and `source_stamp` are known frontmatter keys (no lint error).
+- Brief syntax: a Read-first id may carry `@<stamp>`; `relatum_get` accepts
+  `id@stamp` as id plus `expect`.
+
+### Mem-Harness (built last, against the above)
+
+- PreToolUse for `Write|Edit|MultiEdit|NotebookEdit` runs
+  `coordinationhub gate <path> --agent-id <harness identity> --json` and
+  turns a deny into `permissionDecision: deny` with the reason.
+- After a successful Libellus or Relatum write through the proxy, the proxy
+  calls `hub_seal_put` with the `ref` and `stamp` from the reply.
+- Brief: a "Plan (CoordinationHub)" section from `plan_get`.
+
 ## Build order
 
 1. Sigillum 0.2: `src/sigillum_core.rs`, `docs/EMBEDDING.md`, CI on `actions/checkout@v5`.
