@@ -89,6 +89,8 @@ are read-only.
 { "mcpServers": { "sigillum": { "command": "sigillum-mcp" } } }
 ```
 
+In Antigravity (AGY): `agy mcp add sigillum -- sigillum-mcp`.
+
 ## Embedding
 
 Std-only crates that take no dependencies copy one file,
