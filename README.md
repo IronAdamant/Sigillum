@@ -1,20 +1,59 @@
 # Sigillum
 
-SHA-256 on everything. Sigillum canonicalises content, hashes it, and checks
-later that it has not changed. One std-only Rust binary, zero crates, MIT: a
-CLI and a stdio MCP server over the same core.
+**A tamper-evident seal for everything your AI coding assistants read, write, and hand off.**
 
-The hard part of "hash everything" is not SHA-256. It is that two machines
-must turn the same content into the same bytes first, or the hashes differ
-when nothing really changed. Sigillum owns that step: line endings, trailing
-spaces and tabs, the final newline and byte order marks are settled by a
-frozen, versioned canonical form (c1, see [SPEC.md](SPEC.md)).
+When people or AI coding assistants collaborate on a software project, work moves constantly between plans, notes, specifications, and source files. A subtle problem happens all the time: one assistant starts building from a plan that someone else already updated, or a policy file changes quietly between review and execution. Worse, standard file fingerprints often trigger false alarms simply because Windows and macOS save line breaks differently.
+
+Sigillum solves both problems in one tiny, self-contained tool.
+
+## Why It Matters (Plain English)
+
+Think of Sigillum like a **wax seal on an envelope**, paired with a **standardized photocopy rule**:
+
+- **Catches real drift immediately:** If anyone changes even one word in a plan (`"Ship v2."` -> `"Ship v1."`), a file list, or a signed policy, Sigillum flags a mismatch before an AI assistant acts on outdated instructions.
+- **Ignores harmless formatting noise:** Saving the same text file on Windows vs. macOS/Linux (different line endings or invisible trailing spaces) produces the exact same seal. Teams do not waste time chasing phantom diffs.
+- **Verifies human approval without heavy setup:** For critical rules or policies, Sigillum can check cryptographic OpenSSH signatures (`verify-sig`) to confirm an authorised reviewer actually approved the exact text, and refuses to pass if anything looks suspicious.
+- **Stamps whole folders as a single receipt:** Bundle an entire set of files into one manifest receipt, and optionally verify in strict mode so unexpected extra files cannot sneak into a deliverable.
+- **Zero supply-chain bloat:** Built as a single standalone Rust binary with zero third-party libraries. Nothing to download at runtime, nothing to phone home, and no background state to corrupt.
+
+### Everyday Examples
+
+- **Preventing stale AI handoffs:** Agent A writes a design spec and attaches its Sigillum stamp. Before Agent B edits code based on that spec, it verifies the stamp. If the spec moved on in the meantime, Agent B stops and re-reads the current version.
+- **Checking a delivered folder:** Package a release or review drop with `sigillum manifest`, then verify every file matches (and with `--strict`, that no unlisted stray files were left behind).
+- **Gating protected policies:** Require a human-signed OpenSSH signature next to a policy or lock-bypass document so an automated assistant can verify approval locally before proceeding.
+
+---
+
+## Technical Reference
+
+> **AI coding agents:** Read [AGENTS.md](AGENTS.md) first for the single-file architecture map, frozen core invariants, MCP schemas, and exact build/test commands.
+
+### Overview & Guarantees
+
+Sigillum (`v0.4.0`) canonicalises content, computes SHA-256 stamps, builds and verifies file manifests, and verifies detached OpenSSH signatures.
+
+- **Zero external dependencies:** Pure Rust standard library (`[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` are all empty; `Cargo.lock` contains strictly 1 package). MIT licence.
+- **Single codebase, dual surface:** Ships `sigillum` (CLI) and `sigillum-mcp` (stdio JSON-RPC 2.0 MCP server; `sigillum mcp` runs the same server) over the same stateless core.
+- **Stateless & read-only:** Never creates stores, registries, or side-effect files. Every MCP tool is annotated with `readOnlyHint: true`.
+- **Frozen canonical forms (`SPEC.md`):**
+  - `sha256-c1:<64 hex>` (default): UTF-8 text canonicalised under frozen scheme `c1` (LF line endings, trailing spaces/tabs stripped per line, BOM stripped, single trailing newline; invalid UTF-8 is an error, never lossy).
+  - `sha256:<64 hex>` (`--raw`): exact bytes, identical to `sha256sum` and OCI digests, streamed directly from disk for binary files or arbitrarily large payloads.
+
+### What's New in `v0.4.0`
+
+- **Detached OpenSSH signature verification (`verify-sig` / `sigillum_verify_sig`):** Delegates to OS `ssh-keygen -Y find-principals` and `ssh-keygen -Y verify` with zero Rust crypto crates. Defaults to `sha256-c1` canonical bytes (`--raw` for exact bytes). Fails closed on missing `ssh-keygen`, untrusted signers, wrong namespace or principal, tampered files or signatures, symlinks, and `..` traversal.
+- **MCP path containment & raw streaming:** `sigillum_hash`, `sigillum_verify`, `sigillum_verify_sig`, and `sigillum_verify_manifest` (`root`) confine paths to the server's working folder (`manifest::normalise` + `no_links`), rejecting absolute paths, `..` segments, and symlinks. Raw `sha256:` file reads stream via `stream::raw_file`.
+- **Strict manifest verification (`--strict` / `strict: true`):** Walks `--root` (skipping `.git`, refusing symlinks) and fails closed (`UNLISTED`, exit code `1`, or `status: "unlisted"` in MCP) whenever unlisted regular files exist.
+- **Frozen core preserved:** `src/sigillum_core.rs` is byte-identical across `0.2.0`, `0.3.0`, and `0.4.0` (`conformance/core-stamps.txt`).
+
+### CLI Quickstart
 
 ```sh
+# Hash text using canonical c1 (default)
 $ sigillum hash plan.md
 sha256-c1:4b2be311a57a15c9aafd09c3777ce8061fa8db0f6b04118f0bc064ca40205b10  plan.md
 
-# Saved on Windows with CRLF and trailing spaces: same content, same stamp.
+# Saved on Windows with CRLF and trailing spaces: same content, same stamp
 $ sigillum verify sha256-c1:4b2be311...05b10 plan.md
 OK  plan.md
 
@@ -27,26 +66,13 @@ $ echo $?
 1
 ```
 
-(Stamps are shortened with `...` here for reading; pass the whole stamp.)
+*(Stamps above are shortened with `...` for readability; pass the full 64-hex stamp in real invocations.)*
 
-A stamp names its scheme, so it can always be rechecked:
+#### Manifests (`SPEC.md` section 9)
 
-- `sha256-c1:<hex>` text, canonicalised (the default).
-- `sha256:<hex>` exact bytes (`--raw`): the same digest as `sha256sum` and
-  the same meaning as an OCI digest, for binary files or when every byte
-  matters.
-
-## Manifests
-
-A manifest stamps many files at once, one `sha256sum`-style line each,
-sorted, with one stamp for the whole set:
+Stamp a set of files into sorted `<stamp>  <path>` lines (text files get `sha256-c1`, binary files get `sha256`; `--raw` uses `sha256` for all; directories are walked skipping `.git`; symlinks are refused):
 
 ```sh
-$ sigillum manifest docs src/lib.rs
-sha256-c1:...  docs/EMBEDDING.md
-sha256-c1:...  docs/PERFORMANCE.md
-sha256-c1:...  docs/WIRING.md
-sha256-c1:...  src/lib.rs
 $ sigillum manifest docs src/lib.rs > delivered.txt
 $ sigillum manifest --stamp docs src/lib.rs
 sha256-c1:...
@@ -55,96 +81,102 @@ OK  docs/EMBEDDING.md
 OK  docs/PERFORMANCE.md
 OK  docs/WIRING.md
 OK  src/lib.rs
+
+# Fail closed if any unlisted regular file exists under --root
+$ sigillum verify --manifest delivered.txt --root . --strict
+
+# Explicit file list when a tree contains symlinks elsewhere
+$ git ls-files -z | sigillum manifest --files-from -
 ```
 
-Text files get `sha256-c1`, binary files `sha256` (`--raw`: `sha256` for
-all). Directories are walked, skipping `.git`; symbolic links are refused, so
-list files explicitly when a tree has them (`git ls-files -z | sigillum
-manifest --files-from -`). `verify --manifest` prints `OK`, `MISMATCH` or
-`MISSING` per file and exits 1 on any failure; add `--strict` to also fail
-(`UNLISTED`, exit 1) when extra regular files exist under `--root`. The format
-is SPEC.md section 9, with its own conformance vectors.
+`verify --manifest` prints `OK`, `MISMATCH`, `MISSING`, or (with `--strict`) `UNLISTED` per file and exits `1` on any failure.
 
-## Detached signatures
-
-Verify detached OpenSSH signatures without adding Rust crypto crates:
+#### Detached Signatures (`verify-sig`)
 
 ```sh
 $ sigillum verify-sig --signers allowed_signers --sig policy.yaml.sig policy.yaml
 OK  policy.yaml  (human-reviewer, sigillum, sha256-c1:...)
 ```
 
-`verify-sig` delegates to `ssh-keygen -Y find-principals` and
-`ssh-keygen -Y verify` over `sha256-c1` canonical bytes by default (or exact
-bytes with `--raw`). Pass `--namespace` (default `sigillum`), `--principal`,
-or `--json` for structured output. Fails closed on missing `ssh-keygen`,
-untrusted signers, tampered files or signatures, wrong namespaces, symlinks,
-and `..` traversal.
+Options: `--namespace NS` (default `sigillum`), `--principal ID`, `--raw` (exact bytes instead of `c1`), `--json` (structured output).
 
-A stamp proves content has not changed since it was stamped. It does not
-prove who stamped it, so keep expected stamps somewhere the content's
-editor cannot also rewrite.
-
-## Install
-
-Release binaries for Linux, macOS and Windows (x64 and arm64) are on the
-[releases page](https://github.com/IronAdamant/Sigillum/releases), with
-`SHA256SUMS`. Or build from source:
+#### Readiness & Embed Verification
 
 ```sh
-cargo install --locked --git https://github.com/IronAdamant/Sigillum
+sigillum ready --json                  # Mem-Harness readiness check (always ready)
+sigillum embed-check src/sigillum_core.rs  # Check embedded copy against released core stamps
+sigillum canon plan.md                 # Print exact c1 canonical bytes to stdout
 ```
 
-## MCP
+A stamp proves content has not changed since it was stamped. It does not prove who stamped it: keep expected stamps (and `allowed_signers` trust anchors) where the content's editor cannot also rewrite them.
 
-Run `sigillum-mcp` (or `sigillum mcp`). Tools: `sigillum_hash`,
-`sigillum_verify`, `sigillum_canonicalise`, `sigillum_manifest`,
-`sigillum_verify_manifest` and `sigillum_verify_sig`. Hash and verify take a
-batch (`items`), confine `path` arguments to the working folder (refusing
-absolute paths, `..` and symlinks), and stream raw files. All six are
-read-only.
+### MCP Server (`sigillum-mcp`)
+
+Run `sigillum-mcp` (or `sigillum mcp`). All 6 tools are read-only (`readOnlyHint: true`):
+
+| Tool | Purpose | Key Parameters |
+| --- | --- | --- |
+| `sigillum_hash` | Canonicalise and SHA-256 content or file(s); supports `items` batch | `content` or `path`, `scheme` (`c1`/`raw`), `items` |
+| `sigillum_verify` | Check content or file(s) against an expected stamp; supports `items` batch | `content` or `path`, `expected`, `scheme`, `items` |
+| `sigillum_canonicalise` | Return exact `c1` text and `changed` boolean for debugging mismatches | `content` |
+| `sigillum_manifest` | Stamp files/directories into sorted manifest text + manifest stamp | `paths` (1..1000), `raw` |
+| `sigillum_verify_manifest` | Verify all entries in manifest text against `root` | `manifest`, `root`, `strict` |
+| `sigillum_verify_sig` | Verify detached OpenSSH signature via `ssh-keygen -Y` | `path`, `sig`, `signers`, `namespace`, `principal`, `raw` |
+
+MCP client configuration:
 
 ```json
 { "mcpServers": { "sigillum": { "command": "sigillum-mcp" } } }
 ```
 
-In Antigravity (AGY): `agy mcp add sigillum -- sigillum-mcp`.
-
-## Embedding
-
-Std-only crates that take no dependencies copy one file,
-`src/sigillum_core.rs`, and test the copy: see
-[docs/EMBEDDING.md](docs/EMBEDDING.md). `sigillum embed-check
-src/sigillum_core.rs` says whether a copy is the latest released core
-(`current (0.4.0)`), an older one, or not a released core at all.
-
-## Other implementations
-
-`conformance/vectors.json` holds the test vectors, and
-`conformance/generate.py` is an independent Python implementation of c1 that
-writes them. An implementation that passes every vector matches Sigillum.
-
-## Build
+In Antigravity (AGY):
 
 ```sh
-cargo build --release --locked
+agy mcp add sigillum -- sigillum-mcp
+```
+
+### Contracts, Limits & Exit Codes
+
+- **CLI exit codes:** `0` = ok / match / valid, `1` = mismatch / missing / unlisted / invalid signature / behind core, `2` = usage, I/O, UTF-8, symlink, traversal, unknown scheme, or missing `ssh-keygen` error.
+- **MCP bounds:**
+  - Max input JSON-RPC line: `4 MiB` (`4 * 1024 * 1024` bytes; oversized lines skipped without buffering).
+  - Max batch `items` (`sigillum_hash`, `sigillum_verify`): `1000`.
+  - Max `paths` entries (`sigillum_manifest`): `1000`; max files per manifest build/verify: `10000`.
+  - Path containment: relative to server working folder only; absolute paths, `..`, control characters, and symlinks are refused.
+- **Performance:** ~200 MB/s throughput; `--raw` streams in ~2 MB RAM regardless of file size. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
+### Embedding & Conformance
+
+- **Zero-dep embedding:** Std-only Rust crates copy `src/sigillum_core.rs` verbatim and verify its stamp against `conformance/core-stamps.txt` (see [docs/EMBEDDING.md](docs/EMBEDDING.md)). `sigillum embed-check src/sigillum_core.rs` reports `current (0.4.0)`, an older release, or an unrecognised copy.
+- **Independent test vectors:** `conformance/vectors.json` holds the frozen canonical/stamp and manifest vectors, written by `conformance/generate.py` (an independent Python implementation using `hashlib`). Any implementation passing all vectors matches Sigillum.
+
+### Inside IronAdamant / Mem-Harness
+
+Standalone, Sigillum is stateless. Inside the IronAdamant suite (Mem-Harness), Sigillum is the integrity primitive:
+
+- **Libellus** stamps each private/working note with `sigillum_core.rs`.
+- **Relatum** carries note IDs and expected stamps on handoff, and uses `verify-sig` for immutable-note unlock verification.
+- **CoordinationHub** owns the ID-to-current-stamp seal registry and write gate.
+- **Mem-Harness** runs `sigillum ready --json` on startup and exposes Sigillum for hashing, manifests, and detached signature checks. See [docs/WIRING.md](docs/WIRING.md).
+
+### Install & Build
+
+Pre-built binaries for Linux, macOS, and Windows (x64 and arm64) with `SHA256SUMS` are published on the [releases page](https://github.com/IronAdamant/Sigillum/releases) and via npm (`npm/`). Or build from source (Rust `1.83+`):
+
+```sh
+cargo install --locked --git https://github.com/IronAdamant/Sigillum
+```
+
+Local development build, lint, test, and benchmark:
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo build --release --locked
 cargo run --release --example bench
 ```
 
-Throughput and memory: [docs/PERFORMANCE.md](docs/PERFORMANCE.md). About
-200 MB/s; `--raw` streams, so it hashes a file of any size in a few MB.
-
-## Inside Mem-Harness
-
-Standalone, Sigillum is stateless. In Mem-Harness it is the integrity
-primitive: Libellus stamps each note, Relatum carries a note's ID and
-expected stamp on handoff, and CoordinationHub owns the ID to current-stamp
-registry and the plan state, so an agent working from a stale copy is
-stopped by a mismatch before it acts. Mem-Harness also runs Sigillum as a
-backend, so agents can hash, verify and build manifests; `sigillum ready
---json` answers its readiness check (always ready: there is no store).
-
-## Licence
+### Licence
 
 MIT.

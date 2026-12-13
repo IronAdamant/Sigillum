@@ -1,30 +1,83 @@
-# Sigillum
+# Sigillum - Agent Guide
 
-Canonicalise, SHA-256 and verify content. One std-only Rust crate: the
-`sigillum` CLI and the `sigillum-mcp` stdio server (`sigillum mcp` is the same
-program). `SPEC.md` is the authority for the canonical forms and stamps.
+Single-file reference for AI coding agents working in or integrating with `Sigillum` (`v0.4.0`).
 
-## Rules
+## Purpose & Suite Role
 
-- `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]` stay empty;
-  `tests/zero_deps.rs` checks it. Do not add a crate.
-- Schemes `sha256-c1` and `sha256` are frozen. A new rule is a new scheme
-  (`sha256-c2`) added beside the old ones. Never change what an existing
-  scheme produces.
-- `conformance/vectors.json` is append-only and is written by
-  `conformance/generate.py` (independent Python, `hashlib`), never by this
-  crate. Add new cases at the end of its lists.
-- Read SPEC.md section 1 before proposing a normalisation: only differences
-  tools introduce constantly *and* that carry no meaning may be merged.
-- Invalid UTF-8 under c1 is an error, never a lossy conversion. An unknown
-  scheme is an error, never a mismatch.
-- The core is stateless: no registry, no files written. The ID to stamp
-  registry belongs to CoordinationHub, not here.
-- Unknown arguments are errors. New MCP tools go in the `tools::TOOLS` table.
-- No TODO or FIXME markers in `src/`.
-- Docs use Australian spelling and plain ASCII: no em-dashes.
+Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-Harness): canonicalising content, computing and verifying SHA-256 stamps, stamping/verifying file manifests, and verifying detached OpenSSH signatures.
 
-## Commands
+- **Single-owner boundary:** Sigillum owns canonical form `c1`, raw `sha256` hashing, manifest format 1, and detached OpenSSH verification (`verify-sig`).
+- **What Sigillum does NOT own:** ID-to-stamp registries, file locks, plan state, or note storage. Those belong to CoordinationHub, Relatum, and Libellus. Sigillum never writes state files or creates stores.
+- **Authority documents:** `SPEC.md` is the normative authority for canonical forms, stamps, and manifest format 1. `docs/WIRING.md` covers Mem-Harness wiring. `docs/EMBEDDING.md` covers copying `src/sigillum_core.rs` into sibling std-only crates.
+
+## Architecture & Module Map
+
+- `src/sigillum_core.rs` - **Frozen, self-contained core** (std-only, zero `crate::` imports): SHA-256, `Scheme` (`C1`, `Raw`), `Stamp`, `CanonError`, `Verdict`, `canonicalise`, `hash`, `verify`. Copied verbatim into Relatum, Libellus, and CoordinationHub.
+- `src/lib.rs` - Public library entry; re-exports `sigillum_core` and exposes crate modules.
+- `src/main.rs` - `sigillum` CLI binary entrypoint.
+- `src/bin/sigillum_mcp.rs` - `sigillum-mcp` stdio MCP server binary entrypoint.
+- `src/cli.rs` - CLI dispatch (`hash`, `verify`, `verify-sig`, `manifest`, `embed-check`, `ready`, `canon`, `mcp`, `help`, `--version`) and exit code mapping (`0`/`1`/`2`).
+- `src/commands.rs` - CLI implementations for `manifest`, `verify --manifest`, `verify-sig`, `embed-check`, `ready`.
+- `src/manifest.rs` - Manifest format 1 (`<stamp>  <path>`), path normalisation (`normalise`), working-folder containment (`contained_file`, `contained_dir`), symlink refusal (`no_links`), directory walk (skipping `.git`), and `--strict` unlisted-file detection (`unlisted`).
+- `src/manifest_tools.rs` - MCP handlers for `sigillum_manifest` and `sigillum_verify_manifest` (`MAX_PATHS = 1000`, `MAX_FILES = 10_000`).
+- `src/verify_sig.rs` - Detached OpenSSH signature verification via OS `ssh-keygen -Y find-principals` and `ssh-keygen -Y verify`; CLI file checks (`check_cli_file`), namespace/principal validation, `Outcome` JSON serialisation.
+- `src/stream.rs` - Streaming SHA-256 for raw `sha256:` files (`raw_file`, `raw_stamp`) so large files run in constant memory (~2 MB).
+- `src/embed.rs` - `embed-check` implementation; embeds `conformance/core-stamps.txt` and `src/sigillum_core.rs` via `include_str!`.
+- `src/ready.rs` - `sigillum ready [--json]` Mem-Harness readiness probe (always ready; no store).
+- `src/tools.rs` - Declarative MCP tool table (`TOOLS`), `READ_ONLY` list, schema generation, strict argument validation (`additionalProperties: false`), batching (`MAX_ITEMS = 1000`), and handlers.
+- `src/mcp.rs` - Newline-delimited JSON-RPC 2.0 stdio server (`MAX_LINE = 4 MiB`, hostile-input resilient, panic-catching via `catch_unwind`).
+- `src/json.rs` - Bounded zero-dep JSON parser/emitter (shared design with Libellus).
+- `conformance/vectors.json` & `conformance/generate.py` - Append-only conformance vectors written by independent Python (`hashlib`).
+- `conformance/core-stamps.txt` - Append-only release stamps for `src/sigillum_core.rs`.
+- `tests/` - Integration tests: `cli.rs`, `core_file.rs`, `manifest.rs`, `mcp.rs`, `vectors.rs`, `verify_sig.rs`, `zero_deps.rs`.
+- `npm/` & `server.json` - npm wrapper/platform packages and MCP Registry metadata.
+
+## Hard Invariants
+
+1. **Zero external crates:** `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` in `Cargo.toml` must stay empty, no `[target.*]` dependencies, and `Cargo.lock` must hold strictly `1` package (`sigillum`). Enforced by `tests/zero_deps.rs`.
+2. **Rust-only runtime:** Do not add shell/Python/Node helper scripts for runtime features. (`conformance/generate.py` is the only Python file and exists strictly as an independent reference vector generator.)
+3. **Frozen schemes & frozen core:**
+   - `sha256-c1` and `sha256` are frozen forever. Any new normalisation requires a new scheme (e.g., `sha256-c2`) beside the old ones.
+   - `src/sigillum_core.rs` is byte-identical across `0.2.0`, `0.3.0`, and `0.4.0` (`sha256-c1:6272dfaa3e99e86ff26100b0ac080a03f8abf335b7dd28f4f4af8704434f641e`). Any deliberate edit to `src/sigillum_core.rs` MUST append a release line to `conformance/core-stamps.txt` (enforced by `tests/core_file.rs`) and triggers downstream sync across Relatum, Libellus, and CoordinationHub.
+4. **Stateless & read-side non-creation (#153):** Sigillum never creates directories, lockfiles, or store files on read or check operations. All 6 MCP tools are read-only (`readOnlyHint: true`).
+5. **Fail-closed semantics:**
+   - Invalid UTF-8 under `c1` is an error (never lossy).
+   - Unknown scheme is an error (never a mismatch).
+   - Unknown CLI flags and unknown MCP arguments are errors.
+   - `verify-sig` fails closed on missing `ssh-keygen`, untrusted signers, invalid signature format, wrong namespace/principal, tampered content, symlinks, non-regular files, and `..` traversal.
+   - MCP path arguments (`path`, `sig`, `signers`, `paths`, `root`) must stay strictly inside the working folder (no absolute paths, no `..`, no symlinks, no control characters).
+6. **MCP budgets & protocol:** `MAX_LINE = 4 * 1024 * 1024` (4 MiB), `MAX_ITEMS = 1000`, `MAX_PATHS = 1000`, `MAX_FILES = 10_000`. Supported MCP protocol versions: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
+7. **Hygiene & style:**
+   - No `TODO` or `FIXME` markers in `src/`.
+   - Docs use Australian spelling (`canonicalise`, `normalise`, `licence`) and plain ASCII: no em-dashes.
+   - `conformance/vectors.json` is append-only and regenerated only via `conformance/generate.py`.
+
+## Section 2 (`v0.4.0`) Features & Schemas
+
+### 1. Detached OpenSSH Signature Verification
+- **CLI:** `sigillum verify-sig --signers FILE --sig FILE [--namespace NS] [--principal ID] [--raw] [--json] FILE` (use `-` for stdin). Default namespace: `sigillum`.
+- **MCP tool (`sigillum_verify_sig`):**
+  - Input: `path` (required), `sig` (required), `signers` (required), `namespace` (optional, default `"sigillum"`), `principal` (optional; resolved via `ssh-keygen -Y find-principals` when omitted), `raw` (optional bool, default `false` = `sha256-c1` canonical bytes).
+  - Output JSON: `{ valid, path, sig, signers, namespace, principal?, scheme, stamp, backend: "ssh-keygen", error? }`.
+  - Exit codes (CLI): `0` valid, `1` invalid/untrusted/tampered, `2` usage/file/symlink/UTF-8/missing `ssh-keygen`.
+
+### 2. MCP Path Containment & Raw Streaming
+- `sigillum_hash` (`path`), `sigillum_verify` (`path`), `sigillum_verify_sig` (`path`, `sig`, `signers`), and `sigillum_verify_manifest` (`root`) enforce `manifest::contained_file` / `manifest::contained_dir` (refusing absolute paths, `..`, and symlinks along any path segment).
+- Raw `sha256:` file operations stream via `stream::raw_file` instead of loading entire files into memory.
+
+### 3. Strict Manifest Verification
+- **CLI:** `sigillum verify --manifest FILE [--root DIR] [--strict]` prints `UNLISTED  <path>` and exits `1` if extra regular files exist under `--root` (skipping `.git`, refusing symlinks).
+- **MCP (`sigillum_verify_manifest`):** accepts `strict: true` (default `false`); returns `{ stamp, all_match, checked, ok, failures }`, where unlisted entries have `{ path, status: "unlisted" }`.
+
+### MCP Tool Inventory (6 Tools, All `readOnlyHint: true`)
+1. `sigillum_hash`: `{ content?, path?, scheme?, items? }` -> `{ path?, stamp }` (or `{ results }`)
+2. `sigillum_verify`: `{ content?, path?, expected, scheme?, items? }` -> `{ path?, match, expected, actual }` (or `{ all_match, results }`)
+3. `sigillum_canonicalise`: `{ content }` -> `{ canonical, changed }`
+4. `sigillum_manifest`: `{ paths, raw? }` -> `{ manifest, stamp, files }`
+5. `sigillum_verify_manifest`: `{ manifest, root?, strict? }` -> `{ stamp, all_match, checked, ok, failures }`
+6. `sigillum_verify_sig`: `{ path, sig, signers, namespace?, principal?, raw? }` -> `{ valid, path, sig, signers, namespace, principal?, scheme, stamp, backend, error? }`
+
+## Build, Lint & Test Commands
 
 ```sh
 cargo fmt --check
@@ -33,17 +86,16 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-## Layout
+On Windows PowerShell, if Windows Defender flags stripped release binaries, build with debug info enabled:
 
-- `src/sigillum_core.rs` the whole core: SHA-256, the canonical forms
-  (`Scheme`), `Stamp`, `hash`, `verify`. Self-contained (std only, no
-  `crate::`): other crates copy it verbatim (`docs/EMBEDDING.md`). Any change
-  to it needs a new line in `conformance/core-stamps.txt` (`tests/core_file.rs`).
-- `src/lib.rs` re-exports the core.
-- `src/tools.rs` the MCP tool table. `src/mcp.rs` the server.
-  `src/json.rs` bounded JSON (shared with Libellus).
-- `src/cli.rs` the command line.
-- `conformance/vectors.json` the test vectors; `conformance/generate.py`
-  the independent implementation that writes them.
-- `docs/WIRING.md` the Mem-Harness wiring design. `docs/EMBEDDING.md`.
-- `npm/` the launcher and platform packages. `server.json` the MCP Registry entry.
+```powershell
+$env:CARGO_PROFILE_RELEASE_DEBUG = 'true'; cargo build --release --locked
+```
+
+## Gotchas & Safety Notes
+
+- **Windows CRLF on `sigillum_core.rs`:** `c1` normalises line endings, so `embed-check` compares canonical `sha256-c1` stamps; however, keep `.gitattributes` line endings clean when updating copies.
+- **Trust anchor separation:** A stamp or manifest only protects integrity if the expected stamp (and `allowed_signers` file for `verify-sig`) lives outside the write boundary of the agent editing the target file.
+- **`ssh-keygen` availability:** `tests/verify_sig.rs` exercises real `ssh-keygen` signing/verification where installed and tests fail-closed missing-binary handling when `PATH` has no `ssh-keygen`.
+- **Adding new MCP tools:** Register in `src/tools.rs` (`TOOLS` and `READ_ONLY` if read-only) so schema generation and unknown-argument rejection stay in sync from one table.
+- **No `README.md` / `AGENTS.md` `include_str!`:** Only `src/sigillum_core.rs` and `conformance/core-stamps.txt` are embedded into the binary via `include_str!`.
