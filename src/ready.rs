@@ -6,7 +6,7 @@
 use crate::json::Value;
 
 pub const SUMMARY: &str =
-    "stateless, no store: hash, verify, canonicalise and manifest answer at once";
+    "stateless, no store: hash, verify, canonicalise, manifest and verify-sig answer at once";
 
 /// The readiness line.
 pub fn report() -> Value {

@@ -14,8 +14,12 @@ Usage:
                                         one `<stamp>  <path>` line per file, sorted;
                                         directories are walked (skipping .git);
                                         --stamp prints only the manifest's own stamp
-  sigillum verify --manifest FILE [--root DIR]
+  sigillum verify --manifest FILE [--root DIR] [--strict]
                                         check every file a manifest lists
+                                        (--strict fails on unlisted files)
+  sigillum verify-sig --signers FILE --sig FILE [--namespace NS]
+                      [--principal ID] [--raw] [--json] FILE
+                                        verify a detached OpenSSH signature
   sigillum embed-check [--json] FILE    is FILE the latest released sigillum_core.rs?
   sigillum ready [--json]               readiness line for Mem-Harness
   sigillum mcp                          run the stdio MCP server (same as sigillum-mcp)
@@ -46,6 +50,7 @@ pub fn main(args: Vec<String>) -> i32 {
         "hash" => cmd_hash(rest),
         "verify" if rest.iter().any(|a| a == "--manifest") => commands::verify_manifest(rest),
         "verify" => cmd_verify(rest),
+        "verify-sig" => commands::verify_sig(rest),
         "manifest" => commands::manifest(rest),
         "embed-check" => commands::embed_check(rest),
         "ready" => commands::ready(rest),

@@ -17,6 +17,7 @@ pub mod ready;
 pub mod sigillum_core;
 pub mod stream;
 pub mod tools;
+pub mod verify_sig;
 
 pub use sigillum_core::{
     canonicalise, hash, sha256, verify, CanonError, Scheme, Stamp, StampError, Verdict,

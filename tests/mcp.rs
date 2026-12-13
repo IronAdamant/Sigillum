@@ -84,7 +84,8 @@ fn initialize_and_list() {
             "sigillum_verify",
             "sigillum_canonicalise",
             "sigillum_manifest",
-            "sigillum_verify_manifest"
+            "sigillum_verify_manifest",
+            "sigillum_verify_sig",
         ]
     );
     for t in tools {
@@ -179,6 +180,13 @@ fn argument_errors() {
         (
             "sigillum_hash",
             r#"{"path":"/definitely/not/here"}"#,
+            "absolute",
+        ),
+        ("sigillum_hash", r#"{"path":"../Cargo.toml"}"#, "`..`"),
+        ("sigillum_hash", r#"{"path":"."}"#, "names no file"),
+        (
+            "sigillum_hash",
+            r#"{"path":"definitely/not/here"}"#,
             "cannot read",
         ),
     ] {
@@ -301,5 +309,179 @@ fn manifest_tool_errors() {
         assert!(err, "{tool} {args}: {text}");
         assert!(text.contains(want), "{tool} {args}: {text}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn make_file_symlink(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+
+fn make_dir_symlink(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
+#[test]
+fn mcp_path_containment_streaming_and_symlinks() {
+    let dir = temp_tree("contain");
+    let big: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.join("big.bin"), &big).unwrap();
+    make_file_symlink(&dir.join("docs/a.md"), &dir.join("link.md"));
+    make_dir_symlink(&dir.join("docs"), &dir.join("dlink"));
+
+    // Valid relative file under c1 and streamed raw.
+    let (err, text) = call_in(&dir, "sigillum_hash", r#"{"path":"docs/a.md"}"#);
+    assert!(!err, "{text}");
+    assert_eq!(text, format!(r#"{{"path":"docs/a.md","stamp":"{HELLO}"}}"#));
+
+    let want_raw = sigillum::hash(&big, sigillum::Scheme::Raw)
+        .unwrap()
+        .to_string();
+    let (err, text) = call_in(
+        &dir,
+        "sigillum_hash",
+        r#"{"path":"big.bin","scheme":"raw"}"#,
+    );
+    assert!(!err, "{text}");
+    assert_eq!(
+        text,
+        format!(r#"{{"path":"big.bin","stamp":"{want_raw}"}}"#)
+    );
+
+    // sigillum_verify streams raw files even when `scheme` is inferred from `expected`.
+    let (err, text) = call_in(
+        &dir,
+        "sigillum_verify",
+        &format!(r#"{{"path":"big.bin","expected":"{want_raw}"}}"#),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains(r#""match":true"#), "{text}");
+
+    // Symlinks, traversal, absolute paths and directories are refused on both hash and verify.
+    let abs = dir.join("docs/a.md");
+    let abs_args = Value::obj(vec![("path", Value::str(abs.to_string_lossy()))]).to_json();
+    let (err, text) = call_in(&dir, "sigillum_hash", &abs_args);
+    assert!(err, "{text}");
+    assert!(text.contains("absolute"), "{text}");
+
+    for (tool, args, want) in [
+        ("sigillum_hash", r#"{"path":"../outside.txt"}"#, "`..`"),
+        ("sigillum_hash", r#"{"path":"link.md"}"#, "symbolic link"),
+        ("sigillum_hash", r#"{"path":"dlink/a.md"}"#, "symbolic link"),
+        ("sigillum_hash", r#"{"path":"docs"}"#, "not a regular file"),
+        (
+            "sigillum_verify",
+            &format!(r#"{{"path":"../outside.txt","expected":"{HELLO}"}}"#),
+            "`..`",
+        ),
+        (
+            "sigillum_verify",
+            &format!(r#"{{"path":"link.md","expected":"{HELLO}"}}"#),
+            "symbolic link",
+        ),
+        (
+            "sigillum_verify",
+            &format!(r#"{{"path":"dlink/a.md","expected":"{HELLO}"}}"#),
+            "symbolic link",
+        ),
+    ] {
+        let (err, text) = call_in(&dir, tool, args);
+        assert!(err, "{tool} {args}: {text}");
+        assert!(text.contains(want), "{tool} {args}: {text}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_strict_manifest_mode_and_root_containment() {
+    let dir = temp_tree("strict");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let (err, text) = call_in(&dir, "sigillum_manifest", r#"{"paths":["."]}"#);
+    assert!(!err, "{text}");
+    let manifest = json::parse(&text)
+        .unwrap()
+        .get("manifest")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
+
+    // Clean tree with .git ignored passes strict mode.
+    let strict_args = Value::obj(vec![
+        ("manifest", Value::str(manifest.as_str())),
+        ("strict", Value::Bool(true)),
+    ])
+    .to_json();
+    let (err, text) = call_in(&dir, "sigillum_verify_manifest", &strict_args);
+    assert!(!err, "{text}");
+    assert!(text.contains(r#""all_match":true"#), "{text}");
+
+    // Extra unlisted file fails strict mode with status "unlisted", passes default mode.
+    std::fs::write(dir.join("extra.txt"), "unlisted\n").unwrap();
+    let non_strict = Value::obj(vec![("manifest", Value::str(manifest.as_str()))]).to_json();
+    let (err, text) = call_in(&dir, "sigillum_verify_manifest", &non_strict);
+    assert!(!err, "{text}");
+    assert!(text.contains(r#""all_match":true"#), "{text}");
+
+    let (err, text) = call_in(&dir, "sigillum_verify_manifest", &strict_args);
+    assert!(!err, "{text}");
+    assert!(text.contains(r#""all_match":false"#), "{text}");
+    assert!(
+        text.contains(r#"{"path":"extra.txt","status":"unlisted"}"#),
+        "{text}"
+    );
+
+    // Symlink in tree fails strict mode closed as error.
+    std::fs::remove_file(dir.join("extra.txt")).unwrap();
+    make_file_symlink(&dir.join("docs/a.md"), &dir.join("sym.md"));
+    let (err, text) = call_in(&dir, "sigillum_verify_manifest", &strict_args);
+    assert!(err, "{text}");
+    assert!(text.contains("symbolic link"), "{text}");
+
+    // root containment rejects traversal, absolute paths and symlink dirs.
+    make_dir_symlink(&dir.join("docs"), &dir.join("symroot"));
+    for (root, want) in [
+        ("../elsewhere", "`..`"),
+        ("/etc", "absolute"),
+        ("symroot", "symbolic link"),
+    ] {
+        let args = Value::obj(vec![
+            ("manifest", Value::str(manifest.as_str())),
+            ("root", Value::str(root)),
+        ])
+        .to_json();
+        let (err, text) = call_in(&dir, "sigillum_verify_manifest", &args);
+        assert!(err, "{root}: {text}");
+        assert!(text.contains(want), "{root}: {text}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_read_calls_create_zero_files() {
+    let dir = std::env::temp_dir().join(format!("sigillum-mcp-153-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let reqs = vec![
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.into(),
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sigillum_hash","arguments":{"content":"hello"}}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sigillum_hash","arguments":{"path":"missing.txt"}}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sigillum_verify_manifest","arguments":{"manifest":"sha256-c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  a.txt","strict":true}}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"sigillum_verify_sig","arguments":{"path":"a.txt","sig":"a.txt.sig","signers":"allowed_signers"}}}"#.into(),
+    ];
+    let replies = session_in(&dir, &reqs);
+    assert_eq!(replies.len(), 6);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

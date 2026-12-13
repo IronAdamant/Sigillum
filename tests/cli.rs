@@ -94,8 +94,14 @@ fn canon_prints_canonical_bytes() {
 
 #[test]
 fn help_and_version() {
-    assert!(run(&["help"], b"").1.contains("Usage:"));
-    assert!(run(&["--version"], b"").1.starts_with("sigillum "));
+    let help = run(&["help"], b"").1;
+    assert!(help.contains("Usage:"));
+    assert!(help.contains("verify-sig"));
+    assert!(help.contains("--strict"));
+    assert_eq!(
+        run(&["--version"], b"").1,
+        format!("sigillum {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]
@@ -127,7 +133,10 @@ fn ready_line() {
 fn embed_check() {
     let core = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sigillum_core.rs");
     let (code, out, _) = run(&["embed-check", core], b"");
-    assert_eq!((code, out.as_str()), (0, "current (0.3.0)\n"));
+    assert_eq!(
+        (code, out),
+        (0, format!("current ({})\n", env!("CARGO_PKG_VERSION")))
+    );
     // CRLF checkout of the same file (stdin): still current.
     let crlf = std::fs::read_to_string(core).unwrap().replace('\n', "\r\n");
     assert_eq!(run(&["embed-check", "-"], crlf.as_bytes()).0, 0);

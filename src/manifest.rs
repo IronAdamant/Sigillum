@@ -97,7 +97,7 @@ pub fn under(root: &Path, rel: &str) -> PathBuf {
 /// Refuse a symbolic link anywhere on `rel`'s way down from `root`
 /// (`root` itself is trusted). `Ok(())` when a component is missing: the
 /// caller reports that.
-fn no_links(root: &Path, rel: &str) -> Result<(), String> {
+pub(crate) fn no_links(root: &Path, rel: &str) -> Result<(), String> {
     if rel.is_empty() {
         return Ok(());
     }
@@ -120,6 +120,52 @@ fn no_links(root: &Path, rel: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Resolve a relative regular file strictly under `root`: rejects absolute
+/// paths, `..`, control characters, symbolic links and directories.
+pub(crate) fn contained_file(root: &Path, given: &str) -> Result<(String, PathBuf), String> {
+    let rel = normalise(given)?;
+    if rel.is_empty() {
+        return Err(format!("{given:?} names no file"));
+    }
+    no_links(root, &rel)?;
+    let full = under(root, &rel);
+    match std::fs::symlink_metadata(&full) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "{rel} is a symbolic link; list the files it points to instead"
+        )),
+        Ok(m) if !m.is_file() => Err(format!("{rel} is not a regular file")),
+        Ok(_) => Ok((rel, full)),
+        Err(e) => Err(format!("cannot read {given}: {e}")),
+    }
+}
+
+/// Resolve a relative directory strictly under `root` (`"."` is `root`
+/// itself): rejects absolute paths, `..`, control characters and symlinks.
+pub(crate) fn contained_dir(root: &Path, given: &str) -> Result<(String, PathBuf), String> {
+    let rel = normalise(given)?;
+    no_links(root, &rel)?;
+    let full = under(root, &rel);
+    match std::fs::symlink_metadata(&full) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "{rel} is a symbolic link; list the files it points to instead"
+        )),
+        Ok(m) if m.is_dir() => Ok((rel, full)),
+        _ => Err(format!("root {given}: not a directory")),
+    }
+}
+
+/// Regular files under `root` (skipping `.git`, refusing symbolic links)
+/// that are not named in `listed`, sorted by path bytes.
+pub fn unlisted(root: &Path, listed: &[Line], limit: usize) -> Result<Vec<String>, String> {
+    let mut on_disk = std::collections::BTreeSet::new();
+    walk(root, "", &mut on_disk, limit)?;
+    let known: std::collections::BTreeSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
+    Ok(on_disk
+        .into_iter()
+        .filter(|p| !known.contains(p.as_str()))
+        .collect())
 }
 
 /// Expand `inputs` (files and directories, relative to `root`) into the

@@ -61,8 +61,25 @@ Text files get `sha256-c1`, binary files `sha256` (`--raw`: `sha256` for
 all). Directories are walked, skipping `.git`; symbolic links are refused, so
 list files explicitly when a tree has them (`git ls-files -z | sigillum
 manifest --files-from -`). `verify --manifest` prints `OK`, `MISMATCH` or
-`MISSING` per file and exits 1 on any failure. The format is SPEC.md section
-9, with its own conformance vectors.
+`MISSING` per file and exits 1 on any failure; add `--strict` to also fail
+(`UNLISTED`, exit 1) when extra regular files exist under `--root`. The format
+is SPEC.md section 9, with its own conformance vectors.
+
+## Detached signatures
+
+Verify detached OpenSSH signatures without adding Rust crypto crates:
+
+```sh
+$ sigillum verify-sig --signers allowed_signers --sig policy.yaml.sig policy.yaml
+OK  policy.yaml  (human-reviewer, sigillum, sha256-c1:...)
+```
+
+`verify-sig` delegates to `ssh-keygen -Y find-principals` and
+`ssh-keygen -Y verify` over `sha256-c1` canonical bytes by default (or exact
+bytes with `--raw`). Pass `--namespace` (default `sigillum`), `--principal`,
+or `--json` for structured output. Fails closed on missing `ssh-keygen`,
+untrusted signers, tampered files or signatures, wrong namespaces, symlinks,
+and `..` traversal.
 
 A stamp proves content has not changed since it was stamped. It does not
 prove who stamped it, so keep expected stamps somewhere the content's
@@ -81,9 +98,11 @@ cargo install --locked --git https://github.com/IronAdamant/Sigillum
 ## MCP
 
 Run `sigillum-mcp` (or `sigillum mcp`). Tools: `sigillum_hash`,
-`sigillum_verify`, `sigillum_canonicalise`, `sigillum_manifest` and
-`sigillum_verify_manifest`. Hash and verify take a batch (`items`). All five
-are read-only.
+`sigillum_verify`, `sigillum_canonicalise`, `sigillum_manifest`,
+`sigillum_verify_manifest` and `sigillum_verify_sig`. Hash and verify take a
+batch (`items`), confine `path` arguments to the working folder (refusing
+absolute paths, `..` and symlinks), and stream raw files. All six are
+read-only.
 
 ```json
 { "mcpServers": { "sigillum": { "command": "sigillum-mcp" } } }
@@ -97,7 +116,7 @@ Std-only crates that take no dependencies copy one file,
 `src/sigillum_core.rs`, and test the copy: see
 [docs/EMBEDDING.md](docs/EMBEDDING.md). `sigillum embed-check
 src/sigillum_core.rs` says whether a copy is the latest released core
-(`current (0.3.0)`), an older one, or not a released core at all.
+(`current (0.4.0)`), an older one, or not a released core at all.
 
 ## Other implementations
 

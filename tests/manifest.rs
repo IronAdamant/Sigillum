@@ -218,3 +218,57 @@ fn symlinks_are_refused() {
     assert!(err.contains("d is a symbolic link"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn make_file_symlink(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+
+#[test]
+fn strict_manifest_mode_catches_unlisted_and_symlinks() {
+    let root = fresh("strict");
+    let tree = root.join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    put(&tree, "notes/plan.md", b"Ship v4.\r\n");
+    put(&tree, "notes/logo.bin", b"\x89PNG\x00");
+    put(&tree, ".git/HEAD", b"ref: refs/heads/main\n");
+
+    let (code, text, err) = run_in(&tree, &["manifest", "."]);
+    assert_eq!(code, 0, "{err}");
+    put(&root, "delivered.txt", text.as_bytes());
+    let m = root.join("delivered.txt").to_string_lossy().into_owned();
+    let t = tree.to_string_lossy().into_owned();
+
+    // Clean tree (ignoring .git): strict passes.
+    let (code, out, err) = run_in(
+        &root,
+        &["verify", "--manifest", &m, "--root", &t, "--strict"],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "OK  notes/logo.bin\nOK  notes/plan.md\n");
+
+    // Unlisted extra file: non-strict passes, strict fails closed with exit 1.
+    put(&tree, "extra.txt", b"sneaky\n");
+    let (code, _, err) = run_in(&root, &["verify", "--manifest", &m, "--root", &t]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, _) = run_in(
+        &root,
+        &["verify", "--manifest", &m, "--root", &t, "--strict"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("UNLISTED  extra.txt\n"), "{out}");
+
+    // Symlink under root in strict mode: fails closed with exit 2.
+    std::fs::remove_file(tree.join("extra.txt")).unwrap();
+    make_file_symlink(&tree.join("notes/plan.md"), &tree.join("sneaky_link.md"));
+    let (code, _, err) = run_in(
+        &root,
+        &["verify", "--manifest", &m, "--root", &t, "--strict"],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("symbolic link"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

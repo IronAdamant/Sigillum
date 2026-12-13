@@ -41,17 +41,15 @@ pub fn run_verify_manifest(args: &Value) -> Result<Value, String> {
     let Some(text) = args.get("manifest").and_then(Value::as_str) else {
         return Err("manifest is required: the manifest text".into());
     };
-    let root = args.get("root").and_then(Value::as_str).unwrap_or(".");
-    let root = Path::new(root);
-    if !root.is_dir() {
-        return Err(format!("root {}: not a directory", root.display()));
-    }
+    let root_arg = args.get("root").and_then(Value::as_str).unwrap_or(".");
+    let (_, root) = manifest::contained_dir(Path::new("."), root_arg)?;
+    let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
     let lines = manifest::parse(text.as_bytes(), MAX_FILES)?;
     let stamp = manifest::stamp_of(text.as_bytes())?;
     let mut ok = 0u64;
     let mut failures = Vec::new();
     for line in &lines {
-        let status = manifest::check(root, line);
+        let status = manifest::check(&root, line);
         let mut pairs = vec![
             ("path", Value::str(line.path.as_str())),
             ("status", Value::str(status.word())),
@@ -67,6 +65,14 @@ pub fn run_verify_manifest(args: &Value) -> Result<Value, String> {
             Status::Error(e) => pairs.push(("error", Value::String(e))),
         }
         failures.push(Value::obj(pairs));
+    }
+    if strict {
+        for path in manifest::unlisted(&root, &lines, MAX_FILES)? {
+            failures.push(Value::obj(vec![
+                ("path", Value::String(path)),
+                ("status", Value::str("unlisted")),
+            ]));
+        }
     }
     Ok(Value::obj(vec![
         ("stamp", Value::String(stamp.to_string())),

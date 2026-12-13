@@ -1,0 +1,402 @@
+//! Detached OpenSSH signature verification via `ssh-keygen -Y`.
+//!
+//! Zero external crates: delegates cryptographic verification to the OS
+//! `ssh-keygen` binary (`-Y find-principals` and `-Y verify`). By default,
+//! verifies over the `sha256-c1` canonical form so CRLF/LF and trailing
+//! whitespace differences never invalidate a signature; `--raw` verifies
+//! over exact raw bytes (streamed directly from disk). Fails closed on
+//! missing `ssh-keygen`, untrusted signers, wrong principal or namespace,
+//! tampered signatures or payloads, symlinks, and path traversal.
+
+use crate::json::Value;
+use crate::{canonicalise, hash, manifest, sha256, stream, Scheme, Stamp};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Default OpenSSH `-n` signing namespace.
+pub const DEFAULT_NAMESPACE: &str = "sigillum";
+/// Verification backend reported in JSON output.
+pub const BACKEND: &str = "ssh-keygen";
+
+/// Target content to verify: a regular file on disk, or stdin (`-`, CLI only).
+#[derive(Clone, Copy)]
+pub enum Target<'a> {
+    File(&'a Path),
+    Stdin,
+}
+
+/// Inputs to [`verify_detached`].
+pub struct Request<'a> {
+    pub path_label: &'a str,
+    pub target: Target<'a>,
+    pub sig_label: &'a str,
+    pub sig_path: &'a Path,
+    pub signers_label: &'a str,
+    pub signers_path: &'a Path,
+    pub namespace: &'a str,
+    pub principal: Option<&'a str>,
+    pub raw: bool,
+}
+
+/// Result of a detached signature check (exit 0 when `valid`, 1 otherwise).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub valid: bool,
+    pub path: String,
+    pub sig: String,
+    pub signers: String,
+    pub namespace: String,
+    pub principal: Option<String>,
+    pub scheme: Scheme,
+    pub stamp: Stamp,
+    pub error: Option<String>,
+}
+
+impl Outcome {
+    pub fn exit_code(&self) -> i32 {
+        if self.valid {
+            0
+        } else {
+            1
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut pairs = vec![
+            ("valid", Value::Bool(self.valid)),
+            ("path", Value::str(self.path.as_str())),
+            ("sig", Value::str(self.sig.as_str())),
+            ("signers", Value::str(self.signers.as_str())),
+            ("namespace", Value::str(self.namespace.as_str())),
+        ];
+        if let Some(p) = &self.principal {
+            pairs.push(("principal", Value::str(p.as_str())));
+        }
+        pairs.push(("scheme", Value::str(self.scheme.name())));
+        pairs.push(("stamp", Value::String(self.stamp.to_string())));
+        pairs.push(("backend", Value::str(BACKEND)));
+        if let Some(e) = &self.error {
+            pairs.push(("error", Value::str(e.as_str())));
+        }
+        Value::obj(pairs)
+    }
+}
+
+/// Validate a CLI file argument for `verify-sig`: rejects empty strings,
+/// control characters, `..` traversal, symbolic links (including parent
+/// symlink components on relative paths), and non-regular files.
+pub fn check_cli_file(given: &str) -> Result<PathBuf, String> {
+    if given.is_empty() {
+        return Err("empty path".into());
+    }
+    if given.chars().any(|c| c.is_ascii_control()) {
+        return Err(format!("{given:?} contains a control character"));
+    }
+    let p = Path::new(given);
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!(
+            "{given:?} has a `..` component; path traversal is not allowed"
+        ));
+    }
+    if !p.is_absolute() {
+        if let Ok(rel) = manifest::normalise(given) {
+            if !rel.is_empty() {
+                manifest::no_links(Path::new("."), &rel)?;
+            }
+        }
+    }
+    check_regular_file(p, given)?;
+    Ok(p.to_path_buf())
+}
+
+fn check_regular_file(path: &Path, label: &str) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "{label} is a symbolic link; pass the real file instead"
+        )),
+        Ok(m) if !m.is_file() => Err(format!("{label} is not a regular file")),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("cannot read {label}: {e}")),
+    }
+}
+
+fn validate_namespace(ns: &str) -> Result<(), String> {
+    if ns.is_empty() || !ns.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(format!(
+            "invalid namespace {ns:?}: must be non-empty printable ASCII with no whitespace"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_principal(p: &str) -> Result<(), String> {
+    if p.is_empty() || p.chars().any(|c| c.is_whitespace() || c.is_ascii_control()) {
+        return Err(format!(
+            "invalid principal {p:?}: must be non-empty with no whitespace or control characters"
+        ));
+    }
+    Ok(())
+}
+
+enum Payload<'a> {
+    Bytes(Vec<u8>),
+    RawFile(&'a Path),
+}
+
+fn prepare_payload<'a>(
+    target: Target<'a>,
+    label: &str,
+    raw: bool,
+) -> Result<(Stamp, Payload<'a>), String> {
+    if raw {
+        match target {
+            Target::File(p) => {
+                let stamp = stream::raw_file(p).map_err(|e| format!("cannot read {label}: {e}"))?;
+                Ok((stamp, Payload::RawFile(p)))
+            }
+            Target::Stdin => {
+                let bytes = read_stdin()?;
+                let stamp = hash(&bytes, Scheme::Raw).map_err(|e| format!("{label}: {e}"))?;
+                Ok((stamp, Payload::Bytes(bytes)))
+            }
+        }
+    } else {
+        let bytes = match target {
+            Target::File(p) => std::fs::read(p).map_err(|e| format!("cannot read {label}: {e}"))?,
+            Target::Stdin => read_stdin()?,
+        };
+        let canon = canonicalise(&bytes, Scheme::C1).map_err(|e| format!("{label}: {e}"))?;
+        let stamp = Stamp {
+            scheme: Scheme::C1,
+            digest: sha256::digest(&canon),
+        };
+        Ok((stamp, Payload::Bytes(canon)))
+    }
+}
+
+fn read_stdin() -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    io::stdin()
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read stdin: {e}"))?;
+    Ok(buf)
+}
+
+fn spawn_err(e: io::Error) -> String {
+    if e.kind() == io::ErrorKind::NotFound {
+        "ssh-keygen not found on PATH".into()
+    } else {
+        format!("failed to run ssh-keygen: {e}")
+    }
+}
+
+fn first_line(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| l.chars().take(200).collect())
+}
+
+fn concise_error(stderr: &[u8], stdout: &[u8], fallback: &str) -> String {
+    first_line(stderr)
+        .or_else(|| first_line(stdout))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// Ask `ssh-keygen -Y find-principals` which allowed_signers principal(s)
+/// match the signature key. `Ok(Err(reason))` is a clean verification
+/// mismatch (exit 1); `Err(e)` is an operational error (exit 2).
+fn find_principals(signers: &Path, sig: &Path) -> Result<Result<Vec<String>, String>, String> {
+    let out = Command::new("ssh-keygen")
+        .arg("-Y")
+        .arg("find-principals")
+        .arg("-f")
+        .arg(signers)
+        .arg("-s")
+        .arg(sig)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(spawn_err)?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let reason = if stderr.contains("parse signature") || stderr.contains("sshsig") {
+            concise_error(&out.stderr, &out.stdout, "invalid signature format")
+        } else {
+            "signer not trusted by allowed_signers".to_string()
+        };
+        return Ok(Err(reason));
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let principals: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    if principals.is_empty() {
+        Ok(Err("signer not trusted by allowed_signers".to_string()))
+    } else {
+        Ok(Ok(principals))
+    }
+}
+
+fn write_payload(payload: &Payload<'_>, stdin: &mut impl Write) -> io::Result<()> {
+    let res = match payload {
+        Payload::Bytes(b) => stdin.write_all(b),
+        Payload::RawFile(p) => {
+            let mut f = std::fs::File::open(p)?;
+            io::copy(&mut f, stdin).map(|_| ())
+        }
+    };
+    match res {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Run `ssh-keygen -Y verify` for one candidate principal. Returns
+/// `Ok(Ok(()))` on valid signature, `Ok(Err(reason))` on verification
+/// failure (exit 1), and `Err(e)` on spawn/IO failure (exit 2).
+fn verify_one(
+    signers: &Path,
+    sig: &Path,
+    principal: &str,
+    namespace: &str,
+    payload: &Payload<'_>,
+) -> Result<Result<(), String>, String> {
+    let mut child = Command::new("ssh-keygen")
+        .arg("-Y")
+        .arg("verify")
+        .arg("-f")
+        .arg(signers)
+        .arg("-I")
+        .arg(principal)
+        .arg("-n")
+        .arg(namespace)
+        .arg("-s")
+        .arg(sig)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_err)?;
+
+    let write_err = {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        write_payload(payload, &mut stdin).err()
+    };
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("failed to wait for ssh-keygen: {e}"))?;
+    if let Some(e) = write_err {
+        return Err(format!("cannot feed payload to ssh-keygen: {e}"));
+    }
+    if out.status.success() {
+        Ok(Ok(()))
+    } else {
+        Ok(Err(concise_error(
+            &out.stderr,
+            &out.stdout,
+            "signature verification failed",
+        )))
+    }
+}
+
+/// Verify a detached OpenSSH signature against `req`.
+///
+/// Returns `Ok(Outcome)` for valid (`valid: true`) and invalid (`valid: false`)
+/// signatures, and `Err(message)` for usage, file, symlink, UTF-8 or missing
+/// `ssh-keygen` errors.
+pub fn verify_detached(req: &Request<'_>) -> Result<Outcome, String> {
+    validate_namespace(req.namespace)?;
+    if let Some(p) = req.principal {
+        validate_principal(p)?;
+    }
+    check_regular_file(req.signers_path, req.signers_label)?;
+    check_regular_file(req.sig_path, req.sig_label)?;
+    if let Target::File(p) = req.target {
+        check_regular_file(p, req.path_label)?;
+    }
+
+    let scheme = if req.raw { Scheme::Raw } else { Scheme::C1 };
+    let (stamp, payload) = prepare_payload(req.target, req.path_label, req.raw)?;
+
+    let make_outcome = |valid: bool, principal: Option<String>, error: Option<String>| Outcome {
+        valid,
+        path: req.path_label.to_string(),
+        sig: req.sig_label.to_string(),
+        signers: req.signers_label.to_string(),
+        namespace: req.namespace.to_string(),
+        principal,
+        scheme,
+        stamp,
+        error,
+    };
+
+    let (candidates, explicit) = match req.principal {
+        Some(p) => (vec![p.to_string()], true),
+        None => match find_principals(req.signers_path, req.sig_path)? {
+            Ok(list) => (list, false),
+            Err(reason) => return Ok(make_outcome(false, None, Some(reason))),
+        },
+    };
+
+    let mut last_err = None;
+    for candidate in &candidates {
+        match verify_one(
+            req.signers_path,
+            req.sig_path,
+            candidate,
+            req.namespace,
+            &payload,
+        )? {
+            Ok(()) => return Ok(make_outcome(true, Some(candidate.clone()), None)),
+            Err(reason) => last_err = Some(reason),
+        }
+    }
+
+    let resolved = if explicit || candidates.len() == 1 {
+        Some(candidates[0].clone())
+    } else {
+        None
+    };
+    Ok(make_outcome(
+        false,
+        resolved,
+        Some(last_err.unwrap_or_else(|| "signature verification failed".into())),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_namespace_and_principal() {
+        assert!(validate_namespace("sigillum").is_ok());
+        assert!(validate_namespace("gate/v1.0").is_ok());
+        for bad in ["", "a b", "a\tb", "a\nb", "\x07", "na\u{00e9}"] {
+            assert!(validate_namespace(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_principal("human-reviewer").is_ok());
+        assert!(validate_principal("alice@example.com").is_ok());
+        for bad in ["", "a b", "a\nb", "\x1b"] {
+            assert!(validate_principal(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn cli_file_rejects_traversal_and_controls() {
+        assert!(check_cli_file("").is_err());
+        assert!(check_cli_file("../Cargo.toml").is_err());
+        assert!(check_cli_file("a/../b").is_err());
+        assert!(check_cli_file("a\nb").is_err());
+    }
+}

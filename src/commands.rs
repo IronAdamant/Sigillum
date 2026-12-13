@@ -1,10 +1,10 @@
-//! The commands added in 0.3: `ready`, `manifest`, `verify --manifest` and
+//! Commands: `ready`, `manifest`, `verify --manifest`, `verify-sig` and
 //! `embed-check`. Exit codes as everywhere: 0 done (or match), 1 mismatch
 //! (or behind), 2 error. Errors come back as `Err` for `cli` to print.
 
 use crate::json::Value;
 use crate::manifest::{self, Status};
-use crate::{embed, ready};
+use crate::{embed, ready, verify_sig};
 use std::io::Read;
 use std::path::Path;
 
@@ -78,14 +78,15 @@ pub fn manifest(rest: &[String]) -> Result<i32, String> {
     Ok(OK)
 }
 
-/// `sigillum verify --manifest FILE [--root DIR]`
+/// `sigillum verify --manifest FILE [--root DIR] [--strict]`
 pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
-    let (mut file, mut root) = (None, None);
+    let (mut file, mut root, mut strict) = (None, None, false);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--manifest" => file = Some(it.next().ok_or("--manifest needs FILE or -")?),
             "--root" => root = Some(it.next().ok_or("--root needs DIR")?),
+            "--strict" => strict = true,
             f if f.starts_with('-') => return Err(unknown(f)),
             other => {
                 return Err(format!(
@@ -121,6 +122,20 @@ pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
             }
         }
     }
+    if strict {
+        match manifest::unlisted(root, &lines, usize::MAX) {
+            Ok(extra) => {
+                for path in extra {
+                    failed = true;
+                    println!("UNLISTED  {path}");
+                }
+            }
+            Err(e) => {
+                errored = true;
+                eprintln!("sigillum: {e}");
+            }
+        }
+    }
     Ok(if errored {
         ERROR
     } else if failed {
@@ -128,6 +143,80 @@ pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
     } else {
         OK
     })
+}
+
+/// `sigillum verify-sig --signers FILE --sig FILE [--namespace NS] [--principal ID] [--raw] [--json] FILE`
+pub fn verify_sig(rest: &[String]) -> Result<i32, String> {
+    let (mut signers, mut sig, mut namespace, mut principal) = (None, None, None, None);
+    let (mut raw, mut json) = (false, false);
+    let mut files = Vec::new();
+    let mut flags = true;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--" if flags => flags = false,
+            "--signers" if flags => {
+                signers = Some(it.next().ok_or("--signers needs FILE")?.as_str());
+            }
+            "--sig" if flags => {
+                sig = Some(it.next().ok_or("--sig needs FILE")?.as_str());
+            }
+            "--namespace" if flags => {
+                namespace = Some(it.next().ok_or("--namespace needs NAMESPACE")?.as_str());
+            }
+            "--principal" if flags => {
+                principal = Some(it.next().ok_or("--principal needs PRINCIPAL")?.as_str());
+            }
+            "--raw" if flags => raw = true,
+            "--json" if flags => json = true,
+            f if flags && f.starts_with('-') && f != "-" => return Err(unknown(f)),
+            _ => files.push(a.as_str()),
+        }
+    }
+    let signers = signers.ok_or("--signers is required")?;
+    let sig = sig.ok_or("--sig is required")?;
+    let [file] = files.as_slice() else {
+        return Err("verify-sig takes one FILE (or - for stdin)".into());
+    };
+    let signers_path = verify_sig::check_cli_file(signers)?;
+    let sig_path = verify_sig::check_cli_file(sig)?;
+    let target_buf = if *file == "-" {
+        None
+    } else {
+        Some(verify_sig::check_cli_file(file)?)
+    };
+    let target = match &target_buf {
+        Some(p) => verify_sig::Target::File(p.as_path()),
+        None => verify_sig::Target::Stdin,
+    };
+    let req = verify_sig::Request {
+        path_label: file,
+        target,
+        sig_label: sig,
+        sig_path: &sig_path,
+        signers_label: signers,
+        signers_path: &signers_path,
+        namespace: namespace.unwrap_or(verify_sig::DEFAULT_NAMESPACE),
+        principal,
+        raw,
+    };
+    let outcome = verify_sig::verify_detached(&req)?;
+    if json {
+        println!("{}", outcome.to_value().to_json());
+    } else if outcome.valid {
+        let who = outcome.principal.as_deref().unwrap_or("");
+        println!(
+            "OK  {}  ({who}, {}, {})",
+            outcome.path, outcome.namespace, outcome.stamp
+        );
+    } else {
+        let why = outcome
+            .error
+            .as_deref()
+            .unwrap_or("signature verification failed");
+        println!("INVALID  {}  ({why})", outcome.path);
+    }
+    Ok(outcome.exit_code())
 }
 
 /// `sigillum embed-check [--json] FILE`

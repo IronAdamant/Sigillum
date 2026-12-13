@@ -2,8 +2,9 @@
 //! unknown-argument check come from the same table.
 
 use crate::json::Value;
+use crate::manifest;
 use crate::manifest_tools::{run_manifest, run_verify_manifest};
-use crate::{canonicalise, hash, verify, Scheme, Stamp};
+use crate::{canonicalise, hash, stream, verify_sig, Scheme, Stamp};
 use std::path::Path;
 
 /// Most items one batched call may carry.
@@ -30,8 +31,7 @@ const CONTENT: Param = Param {
 const PATH: Param = Param {
     name: "path",
     kind: "string",
-    description:
-        "A file to read, relative to the server's working folder. Give content or path, not both.",
+    description: "A regular file to read, relative to the server's working folder (no absolute paths, no `..`, no symlinks). Give content or path, not both.",
 };
 const SCHEME: Param = Param {
     name: "scheme",
@@ -68,8 +68,43 @@ const MANIFEST: Param = Param {
 const ROOT: Param = Param {
     name: "root",
     kind: "string",
+    description: "The folder the manifest's paths are relative to (relative to the working folder, no `..`, no symlinks). Default: the working folder.",
+};
+const STRICT: Param = Param {
+    name: "strict",
+    kind: "boolean",
+    description: "true: also fail if unlisted regular files exist under root (skipping .git, refusing symlinks). Default false.",
+};
+const SIG_PATH: Param = Param {
+    name: "path",
+    kind: "string",
     description:
-        "The folder the manifest's paths are relative to. Default: the server's working folder.",
+        "File to verify, relative to the working folder (no absolute paths, no `..`, no symlinks).",
+};
+const SIG: Param = Param {
+    name: "sig",
+    kind: "string",
+    description: "Detached OpenSSH signature file, relative to the working folder (no absolute paths, no `..`, no symlinks).",
+};
+const SIGNERS: Param = Param {
+    name: "signers",
+    kind: "string",
+    description: "OpenSSH allowed_signers file, relative to the working folder (no absolute paths, no `..`, no symlinks).",
+};
+const NAMESPACE: Param = Param {
+    name: "namespace",
+    kind: "string",
+    description: "OpenSSH signing namespace (-n). Default: \"sigillum\".",
+};
+const PRINCIPAL: Param = Param {
+    name: "principal",
+    kind: "string",
+    description: "Expected signer principal. Omit to resolve from allowed_signers.",
+};
+const SIG_RAW: Param = Param {
+    name: "raw",
+    kind: "boolean",
+    description: "true: verify signature over exact raw bytes (sha256:). Default false: sha256-c1 canonical text.",
 };
 
 pub static TOOLS: &[Tool] = &[
@@ -99,9 +134,15 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sigillum_verify_manifest",
-        description: "Check every file a manifest lists. all_match true: none changed. failures lists each file that is a mismatch (with its actual stamp), missing, or could not be checked. An unknown scheme in the manifest is an error, not a mismatch.",
-        params: &[MANIFEST, ROOT],
+        description: "Check every file a manifest lists. all_match true: none changed. failures lists each file that is a mismatch (with its actual stamp), missing, unlisted (when strict is true), or could not be checked. An unknown scheme in the manifest is an error, not a mismatch.",
+        params: &[MANIFEST, ROOT, STRICT],
         run: run_verify_manifest,
+    },
+    Tool {
+        name: "sigillum_verify_sig",
+        description: "Verify a detached OpenSSH signature over a file via ssh-keygen -Y (sha256-c1 canonical text by default, exact bytes with raw: true). Fails closed on missing ssh-keygen, untrusted signer, wrong namespace, tampered content or symlink.",
+        params: &[SIG_PATH, SIG, SIGNERS, NAMESPACE, PRINCIPAL, SIG_RAW],
+        run: run_verify_sig,
     },
 ];
 
@@ -111,6 +152,7 @@ pub const READ_ONLY: &[&str] = &[
     "sigillum_canonicalise",
     "sigillum_manifest",
     "sigillum_verify_manifest",
+    "sigillum_verify_sig",
 ];
 
 impl Tool {
@@ -200,17 +242,29 @@ fn scheme_of(args: &Value) -> Result<Scheme, String> {
     }
 }
 
-/// The bytes named by `content` or `path`, and the path if one was given.
-fn source(args: &Value) -> Result<(Vec<u8>, Option<String>), String> {
+/// Stamp the bytes named by `content` or `path` under `scheme`, and return
+/// the normalised path if one was given. `path` is confined to the working
+/// folder with symlink refusal, and `Scheme::Raw` files are streamed.
+fn stamp_source(args: &Value, scheme: Scheme) -> Result<(Stamp, Option<String>), String> {
     match (args.get("content"), args.get("path")) {
         (Some(_), Some(_)) => Err("give content or path, not both".into()),
         (None, None) => Err("give content or path".into()),
-        (Some(c), None) => Ok((c.as_str().unwrap_or_default().as_bytes().to_vec(), None)),
+        (Some(c), None) => {
+            let stamp = hash(c.as_str().unwrap_or_default().as_bytes(), scheme)
+                .map_err(|e| e.to_string())?;
+            Ok((stamp, None))
+        }
         (None, Some(p)) => {
-            let p = p.as_str().unwrap_or_default();
-            std::fs::read(Path::new(p))
-                .map(|b| (b, Some(p.to_string())))
-                .map_err(|e| format!("cannot read {p}: {e}"))
+            let given = p.as_str().unwrap_or_default();
+            let (rel, full) = manifest::contained_file(Path::new("."), given)?;
+            let stamp = if scheme == Scheme::Raw {
+                stream::raw_file(&full).map_err(|e| format!("cannot read {given}: {e}"))?
+            } else {
+                let bytes =
+                    std::fs::read(&full).map_err(|e| format!("cannot read {given}: {e}"))?;
+                hash(&bytes, Scheme::C1).map_err(|e| e.to_string())?
+            };
+            Ok((stamp, Some(rel)))
         }
     }
 }
@@ -269,8 +323,7 @@ fn with_path(mut pairs: Vec<(&'static str, Value)>, path: Option<String>) -> Val
 
 fn hash_one(args: &Value) -> Result<Value, String> {
     let scheme = scheme_of(args)?;
-    let (bytes, path) = source(args)?;
-    let stamp = hash(&bytes, scheme).map_err(|e| e.to_string())?;
+    let (stamp, path) = stamp_source(args, scheme)?;
     Ok(with_path(
         vec![("stamp", Value::String(stamp.to_string()))],
         path,
@@ -294,16 +347,52 @@ fn verify_one(args: &Value) -> Result<Value, String> {
             expected.scheme.name()
         ));
     }
-    let (bytes, path) = source(args)?;
-    let v = verify(&bytes, &expected).map_err(|e| e.to_string())?;
+    let (actual, path) = stamp_source(args, expected.scheme)?;
     Ok(with_path(
         vec![
-            ("match", Value::Bool(v.matches)),
+            ("match", Value::Bool(actual == expected)),
             ("expected", Value::String(expected.to_string())),
-            ("actual", Value::String(v.actual.to_string())),
+            ("actual", Value::String(actual.to_string())),
         ],
         path,
     ))
+}
+
+fn run_verify_sig(args: &Value) -> Result<Value, String> {
+    let Some(path_arg) = args.get("path").and_then(Value::as_str) else {
+        return Err("path is required".into());
+    };
+    let Some(sig_arg) = args.get("sig").and_then(Value::as_str) else {
+        return Err("sig is required".into());
+    };
+    let Some(signers_arg) = args.get("signers").and_then(Value::as_str) else {
+        return Err("signers is required".into());
+    };
+    let namespace = args
+        .get("namespace")
+        .and_then(Value::as_str)
+        .unwrap_or(verify_sig::DEFAULT_NAMESPACE);
+    let principal = args.get("principal").and_then(Value::as_str);
+    let raw = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
+
+    let cwd = Path::new(".");
+    let (path_rel, path_full) = manifest::contained_file(cwd, path_arg)?;
+    let (sig_rel, sig_full) = manifest::contained_file(cwd, sig_arg)?;
+    let (signers_rel, signers_full) = manifest::contained_file(cwd, signers_arg)?;
+
+    let req = verify_sig::Request {
+        path_label: &path_rel,
+        target: verify_sig::Target::File(&path_full),
+        sig_label: &sig_rel,
+        sig_path: &sig_full,
+        signers_label: &signers_rel,
+        signers_path: &signers_full,
+        namespace,
+        principal,
+        raw,
+    };
+    let outcome = verify_sig::verify_detached(&req)?;
+    Ok(outcome.to_value())
 }
 
 fn run_verify(args: &Value) -> Result<Value, String> {

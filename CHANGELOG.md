@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0 (2026-12-13)
+
+- Detached OpenSSH signature verification (zero external crates):
+  `sigillum verify-sig --signers FILE --sig FILE [--namespace NS] [--principal ID] [--raw] [--json] FILE`
+  and read-only MCP tool `sigillum_verify_sig` delegate to OS
+  `ssh-keygen -Y find-principals` and `ssh-keygen -Y verify` over `sha256-c1`
+  canonical bytes by default (or exact bytes with `--raw`). Fails closed on
+  missing `ssh-keygen`, untrusted signers, wrong principal or namespace,
+  tampered content or signatures, symlinks, and path traversal.
+- MCP path containment and raw streaming: `sigillum_hash`, `sigillum_verify`,
+  `sigillum_verify_sig`, and `sigillum_verify_manifest` (`root`) enforce
+  working-folder containment (`manifest::normalise` + `no_links`) and refuse
+  absolute paths, `..` traversal, and symbolic links; raw `sha256:` reads
+  stream via `stream::raw_file`.
+- Strict manifest verification: opt-in `--strict` on `sigillum verify --manifest`
+  and `strict: true` on `sigillum_verify_manifest` walk `--root` (skipping
+  `.git`, refusing symlinks) and fail closed when unlisted regular files exist.
+- No change to the frozen core: `src/sigillum_core.rs` is byte-identical to
+  0.2.0 and 0.3.0, and `conformance/core-stamps.txt` lists `0.4.0` with the
+  same stamp.
+
 ## 0.3.0 (2026-12-06)
 
 - Manifests, format 1 (SPEC.md section 9): `sigillum manifest [--raw]
