@@ -127,18 +127,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn this_core_is_current() {
-        let core = include_str!("sigillum_core.rs");
-        let (_, st) = check(core.as_bytes());
+    fn latest_release_is_current() {
+        let latest = releases().pop().expect("at least one released stamp");
         assert_eq!(
-            st,
+            status_of_stamp(latest.stamp),
             Status::Current {
                 checked_against: env!("CARGO_PKG_VERSION")
             }
         );
-        // A CRLF checkout of the same file is the same core.
-        let crlf = core.replace('\n', "\r\n");
-        assert_eq!(check(crlf.as_bytes()).1.code(), 0);
         assert_eq!(check(b"fn main() {}\n").1, Status::Unreleased);
         assert_eq!(check(b"\xff").1, Status::Unreleased);
     }

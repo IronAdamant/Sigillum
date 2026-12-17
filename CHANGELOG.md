@@ -39,6 +39,9 @@
   files, or a range of lines in each, and answer same or not with both
   stamps and, when they differ, the first line in each file and the column
   where they part. A field report did this by hand with `cmp`.
+- Embedded Velum's `crypto.rs` and `stamp.rs` verbatim under `src/velum/`
+  in place of `src/sigillum_core.rs` (`tests/velum_copy.rs` pins both file
+  hashes; `conformance/vectors.json` stays the reference test suite).
 
 ## 0.4.0 (2026-12-13)
 

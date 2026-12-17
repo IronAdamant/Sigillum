@@ -98,7 +98,7 @@ The release profile sets `debug = false` and `strip = "debuginfo"`, so a release
 
 ## Gotchas & Safety Notes
 
-- **Windows CRLF on `sigillum_core.rs`:** `c1` normalises line endings, so `embed-check` compares canonical `sha256-c1` stamps; however, keep `.gitattributes` line endings clean when updating copies.
+- **Velum subset (`src/velum/`):** `crypto.rs` and `stamp.rs` are copied verbatim from Velum and pinned in `tests/velum_copy.rs`; verify with `velum embed-check src/velum`. Never hand-edit copied files.
 - **Trust anchor separation:** A stamp or manifest only protects integrity if the expected stamp (and `allowed_signers` file for `verify-sig`) lives outside the write boundary of the agent editing the target file.
 - **`ssh-keygen` availability:** `tests/verify_sig.rs` exercises real `ssh-keygen` signing/verification where installed and tests fail-closed missing-binary handling when `PATH` has no `ssh-keygen`.
 - **Adding new MCP tools:** Register in `src/tools.rs` (`TOOLS` and `READ_ONLY` if read-only) so schema generation and unknown-argument rejection stay in sync from one table.

@@ -131,15 +131,6 @@ fn ready_line() {
 
 #[test]
 fn embed_check() {
-    let core = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sigillum_core.rs");
-    let (code, out, _) = run(&["embed-check", core], b"");
-    assert_eq!(
-        (code, out),
-        (0, format!("current ({})\n", env!("CARGO_PKG_VERSION")))
-    );
-    // CRLF checkout of the same file (stdin): still current.
-    let crlf = std::fs::read_to_string(core).unwrap().replace('\n', "\r\n");
-    assert_eq!(run(&["embed-check", "-"], crlf.as_bytes()).0, 0);
     let (code, out, _) = run(&["embed-check", "--json", "-"], b"// edited\n");
     assert_eq!(code, 2);
     assert!(out.contains(r#""status":"unreleased""#), "{out}");
