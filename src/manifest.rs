@@ -30,15 +30,38 @@ pub struct Line {
 /// `.` or `..` segment. `""` is the root itself (allowed only as a
 /// directory given to [`collect`]).
 pub fn normalise(given: &str) -> Result<String, String> {
+    normalise_in(given, None)
+}
+
+/// [`normalise`], with errors that name the folder `given` must stay in.
+pub fn normalise_under(root: &Path, given: &str) -> Result<String, String> {
+    normalise_in(given, Some(root))
+}
+
+/// "pass a path relative to the root <root>", with the root written out
+/// in full so the caller sees which folder that is.
+fn relative_hint(root: Option<&Path>) -> String {
+    match root {
+        None => "pass a path relative to the root".into(),
+        Some(r) => {
+            let full: PathBuf = std::env::current_dir()
+                .map(|cwd| cwd.join(r))
+                .unwrap_or_else(|_| r.to_path_buf())
+                .components()
+                .collect();
+            format!("pass a path relative to the root {}", full.display())
+        }
+    }
+}
+
+fn normalise_in(given: &str, root: Option<&Path>) -> Result<String, String> {
     if given.is_empty() {
         return Err("empty path".into());
     }
     check_chars(given)?;
     let p = Path::new(given);
     if given.starts_with(SEPS) || p.has_root() || p.is_absolute() || drive(given) {
-        return Err(format!(
-            "{given:?} is absolute; manifest paths are relative to the root"
-        ));
+        return Err(format!("{given:?} is absolute; {}", relative_hint(root)));
     }
     let mut out: Vec<&str> = Vec::new();
     for seg in given.split(SEPS) {
@@ -46,10 +69,16 @@ pub fn normalise(given: &str) -> Result<String, String> {
             "" | "." => {}
             ".." => {
                 return Err(format!(
-                    "{given:?} has a `..` component; manifest paths stay under the root"
+                    "{given:?} has a `..` component; {}",
+                    relative_hint(root)
                 ))
             }
-            s => out.push(s),
+            s => {
+                if let Some(why) = windows_alias(s) {
+                    return Err(format!("{given:?}: {why}; {}", relative_hint(root)));
+                }
+                out.push(s)
+            }
         }
     }
     let joined = out.join("/");
@@ -67,6 +96,35 @@ fn drive(given: &str) -> bool {
         let b = given.as_bytes();
         b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
     }
+}
+
+/// On Windows, a segment that Windows would not read as a plain name inside
+/// its folder: a `:` (a drive such as `D:`, which replaces everything before
+/// it when joined, or an alternate data stream such as `a.txt:s`), a name
+/// ending in `.` or a space (Windows drops those, so it names another file),
+/// or a bare device name (`CON`, `NUL`, `COM1`...). `None` elsewhere.
+fn windows_alias(seg: &str) -> Option<&'static str> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if seg.contains(':') {
+        return Some("a segment with `:` names a drive or an alternate data stream, not a file under the root");
+    }
+    if seg.ends_with(['.', ' ']) {
+        return Some("a segment ending in `.` or a space is read by Windows as another name");
+    }
+    // Only the bare name: `aux.rs` is an ordinary file on current Windows.
+    let upper = seg.to_ascii_uppercase();
+    let device = matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+        && upper.len() == 4
+        && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+    if device {
+        return Some("names a Windows device, not a file");
+    }
+    None
 }
 
 fn check_chars(p: &str) -> Result<(), String> {
@@ -125,7 +183,7 @@ pub(crate) fn no_links(root: &Path, rel: &str) -> Result<(), String> {
 /// Resolve a relative regular file strictly under `root`: rejects absolute
 /// paths, `..`, control characters, symbolic links and directories.
 pub(crate) fn contained_file(root: &Path, given: &str) -> Result<(String, PathBuf), String> {
-    let rel = normalise(given)?;
+    let rel = normalise_under(root, given)?;
     if rel.is_empty() {
         return Err(format!("{given:?} names no file"));
     }
@@ -144,7 +202,7 @@ pub(crate) fn contained_file(root: &Path, given: &str) -> Result<(String, PathBu
 /// Resolve a relative directory strictly under `root` (`"."` is `root`
 /// itself): rejects absolute paths, `..`, control characters and symlinks.
 pub(crate) fn contained_dir(root: &Path, given: &str) -> Result<(String, PathBuf), String> {
-    let rel = normalise(given)?;
+    let rel = normalise_under(root, given)?;
     no_links(root, &rel)?;
     let full = under(root, &rel);
     match std::fs::symlink_metadata(&full) {
@@ -175,7 +233,7 @@ pub fn unlisted(root: &Path, listed: &[Line], limit: usize) -> Result<Vec<String
 pub fn collect(root: &Path, inputs: &[String], limit: usize) -> Result<Vec<String>, String> {
     let mut found = std::collections::BTreeSet::new();
     for given in inputs {
-        let rel = normalise(given)?;
+        let rel = normalise_under(root, given)?;
         no_links(root, &rel)?;
         let full = under(root, &rel);
         let meta = std::fs::symlink_metadata(&full).map_err(|e| {
@@ -306,8 +364,9 @@ pub fn stamp_of(text: &[u8]) -> Result<Stamp, String> {
 /// Read a manifest. It is read in its c1 form, so line endings, trailing
 /// whitespace, a BOM and trailing blank lines do not matter (they do not
 /// change its stamp either). Every line must be `<stamp>  <path>` with a
-/// known scheme and a path in manifest form; a path may appear once. At
-/// most `limit` lines.
+/// known scheme and a path in manifest form, or a `sha256sum` line (read as
+/// a `sha256:` stamp; see [`sha256sum_line`]), so a `SHA256SUMS` file checks
+/// as it is. A path may appear once. At most `limit` lines.
 pub fn parse(text: &[u8], limit: usize) -> Result<Vec<Line>, String> {
     let canon = crate::canonicalise(text, Scheme::C1).map_err(|e| format!("manifest: {e}"))?;
     let canon = String::from_utf8(canon).map_err(|_| "manifest: not valid UTF-8".to_string())?;
@@ -315,33 +374,16 @@ pub fn parse(text: &[u8], limit: usize) -> Result<Vec<Line>, String> {
     let mut lines = Vec::new();
     for (i, line) in canon.lines().enumerate() {
         let n = i + 1;
-        let Some((stamp, path)) = line.split_once("  ") else {
-            return Err(format!(
-                "manifest line {n}: expected `<stamp>  <path>` (two spaces)"
-            ));
+        let (stamp, path) = match sha256sum_line(line) {
+            Some(read) => read.map_err(|e| format!("manifest line {n}: {e}"))?,
+            None => manifest_line(line).map_err(|e| format!("manifest line {n}: {e}"))?,
         };
-        if stamp.is_empty() || stamp.contains(char::is_whitespace) {
-            return Err(format!("manifest line {n}: malformed stamp {stamp:?}"));
-        }
-        let stamp = Stamp::parse(stamp).map_err(|e| format!("manifest line {n}: {e}"))?;
-        match normalise(path) {
-            Ok(p) if p == path && !p.contains('\\') => {}
-            Ok(_) => {
-                return Err(format!(
-                    "manifest line {n}: path {path:?} is not in manifest form (`/` separators, no `.` or empty segments)"
-                ))
-            }
-            Err(e) => return Err(format!("manifest line {n}: {e}")),
-        }
-        if let Some(first) = seen.insert(path.to_string(), n) {
+        if let Some(first) = seen.insert(path.clone(), n) {
             return Err(format!(
                 "manifest line {n}: {path} is already listed on line {first}"
             ));
         }
-        lines.push(Line {
-            stamp,
-            path: path.to_string(),
-        });
+        lines.push(Line { stamp, path });
         if lines.len() > limit {
             return Err(format!("manifest lists more than {limit} files"));
         }
@@ -350,6 +392,78 @@ pub fn parse(text: &[u8], limit: usize) -> Result<Vec<Line>, String> {
         return Err("manifest lists no files".into());
     }
     Ok(lines)
+}
+
+/// A format 1 line: `<stamp>  <path>`, the path in exact manifest form.
+fn manifest_line(line: &str) -> Result<(Stamp, String), String> {
+    let Some((stamp, path)) = line.split_once("  ") else {
+        return Err(
+            "expected `<stamp>  <path>` (two spaces), or a sha256sum line `<64 hex>  <path>`"
+                .into(),
+        );
+    };
+    if stamp.is_empty() || stamp.contains(char::is_whitespace) {
+        return Err(format!("malformed stamp {stamp:?}"));
+    }
+    let stamp = Stamp::parse(stamp).map_err(|e| e.to_string())?;
+    match normalise(path) {
+        Ok(p) if p == path && !p.contains('\\') => Ok((stamp, p)),
+        Ok(_) => Err(format!(
+            "path {path:?} is not in manifest form (`/` separators, no `.` or empty segments)"
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// A line as `sha256sum` writes it: `<64 hex>  <path>` (text mode) or
+/// `<64 hex> *<path>` (binary mode), and with a leading `\` when the name
+/// holds a `\`, a line feed or a carriage return (escaped as `\\`, `\n`,
+/// `\r`). The digest is of the file's exact bytes, so the line becomes a
+/// `sha256:` stamp. `./a` is read as `a`. `None`: not a sha256sum line.
+fn sha256sum_line(line: &str) -> Option<Result<(Stamp, String), String>> {
+    let (escaped, body) = match line.strip_prefix('\\') {
+        Some(rest) => (true, rest),
+        None => (false, line),
+    };
+    let hex = body.get(..64)?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let path = body[64..]
+        .strip_prefix("  ")
+        .or_else(|| body[64..].strip_prefix(" *"))?;
+    Some((|| {
+        let stamp = Stamp::parse_or_bare(hex, Scheme::Raw).map_err(|e| e.to_string())?;
+        let path = if escaped {
+            unescape_sha256sum(path)?
+        } else {
+            path.to_string()
+        };
+        Ok((stamp, normalise(&path)?))
+    })())
+}
+
+fn unescape_sha256sum(path: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            other => {
+                return Err(format!(
+                    "path {path:?}: unknown sha256sum escape `\\{}`",
+                    other.map(String::from).unwrap_or_default()
+                ))
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// How one listed file compares with its line.
@@ -463,6 +577,69 @@ mod tests {
             assert!(parse(bad.as_bytes(), 10).is_err(), "{bad:?}");
         }
         assert!(parse(format!("{s}  a\n{s}  b").as_bytes(), 1).is_err());
+    }
+
+    #[test]
+    fn parse_reads_sha256sum_lines() {
+        let hex = crate::sha256::hex(&crate::sha256::digest(b"hello\n"));
+        let raw = format!("sha256:{hex}");
+        let mut text = format!("{hex}  ./a.txt\n{} *bin/b.dat\n", hex.to_uppercase());
+        if cfg!(windows) {
+            text.push_str(&format!("\\{hex}  odd\\\\name\n"));
+        }
+        let lines = parse(text.as_bytes(), 10).unwrap();
+        let got: Vec<(String, String)> = lines
+            .iter()
+            .map(|l| (l.stamp.to_string(), l.path.clone()))
+            .collect();
+        assert_eq!(got[0], (raw.clone(), "a.txt".to_string()));
+        assert_eq!(got[1], (raw.clone(), "bin/b.dat".to_string()));
+        // An escaped backslash in a name: Windows reads it as a separator
+        // (elsewhere it is refused, as in any manifest path).
+        if cfg!(windows) {
+            assert_eq!(got[2].1, "odd/name");
+        } else {
+            assert!(parse(format!("\\{hex}  odd\\\\name").as_bytes(), 10).is_err());
+        }
+        for bad in [
+            format!("{hex} a"),
+            format!("{hex}  ../a"),
+            format!("{hex}  /etc/passwd"),
+            format!("\\{hex}  a\\nb"),
+            format!("\\{hex}  a\\qb"),
+            format!("{hex}  a\n{hex}  ./a"),
+            format!("{}  a", &hex[..63]),
+        ] {
+            assert!(parse(bad.as_bytes(), 10).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_names_that_leave_the_root_are_refused() {
+        for bad in [
+            "x/D:/Coding Projects/Sigillum/Cargo.toml",
+            "x/C:top.txt",
+            "a.txt:stream",
+            "a.txt::$DATA",
+            "D:",
+            "sub/.. /a",
+            "sub/a.",
+            "CON",
+            "x/nul",
+            "COM1",
+            "//?/C:/Windows/win.ini",
+            "\\\\server\\share\\a",
+        ] {
+            let e = normalise_under(Path::new("."), bad).unwrap_err();
+            assert!(
+                e.contains("pass a path relative to the root "),
+                "{bad:?}: {e}"
+            );
+        }
+        for good in ["aux.rs", "con.txt", "COM10", "a.b/c"] {
+            assert!(normalise(good).is_ok(), "{good:?}");
+        }
     }
 
     #[test]

@@ -83,13 +83,17 @@ OK  docs/WIRING.md
 OK  src/lib.rs
 
 # Fail closed if any unlisted regular file exists under --root
+# (the manifest file itself is not counted)
 $ sigillum verify --manifest delivered.txt --root . --strict
+
+# A delivery that came with a SHA256SUMS file checks as it is
+$ sigillum verify --manifest SHA256SUMS
 
 # Explicit file list when a tree contains symlinks elsewhere
 $ git ls-files -z | sigillum manifest --files-from -
 ```
 
-`verify --manifest` prints `OK`, `MISMATCH`, `MISSING`, or (with `--strict`) `UNLISTED` per file and exits `1` on any failure.
+`verify --manifest` prints `OK`, `MISMATCH`, `MISSING`, or (with `--strict`) `UNLISTED` per file and exits `1` on any failure. It also reads `sha256sum` output (`<64 hex>  <path>` and `<64 hex> *<path>` lines) as `sha256:` stamps of the exact bytes, so `sha256sum -c` is one Sigillum call.
 
 #### Detached Signatures (`verify-sig`)
 
@@ -99,6 +103,17 @@ OK  policy.yaml  (human-reviewer, sigillum, sha256-c1:...)
 ```
 
 Options: `--namespace NS` (default `sigillum`), `--principal ID`, `--raw` (exact bytes instead of `c1`), `--json` (structured output).
+
+Signing. `verify-sig` checks the signature over the file's `c1` text by default, so sign that text, not the file's bytes: a file with CRLF line endings or trailing spaces signed with plain `ssh-keygen -Y sign` verifies only with `--raw`.
+
+```sh
+# c1 (the default): sign the canonical text
+$ sigillum canon policy.yaml | ssh-keygen -Y sign -f ~/.ssh/id_ed25519 -n sigillum > policy.yaml.sig
+# --raw: sign the exact bytes
+$ ssh-keygen -Y sign -f ~/.ssh/id_ed25519 -n sigillum policy.yaml    # writes policy.yaml.sig
+```
+
+The `allowed_signers` file holds one `<principal> <key type> <public key>` line per trusted signer. A file `ssh-keygen` cannot open is an error (`could not read <file>`, exit 2), never a verdict on the signature. On Windows a `\\?\C:\...` path is passed to `ssh-keygen` in its plain form, because the `ssh-keygen` that ships with Git for Windows cannot open the long form.
 
 #### Readiness & Embed Verification
 
@@ -120,8 +135,10 @@ Run `sigillum-mcp` (or `sigillum mcp`). All 6 tools are read-only (`readOnlyHint
 | `sigillum_verify` | Check content or file(s) against an expected stamp; supports `items` batch | `content` or `path`, `expected`, `scheme`, `items` |
 | `sigillum_canonicalise` | Return exact `c1` text and `changed` boolean for debugging mismatches | `content` |
 | `sigillum_manifest` | Stamp files/directories into sorted manifest text + manifest stamp | `paths` (1..1000), `raw` |
-| `sigillum_verify_manifest` | Verify all entries in manifest text against `root` | `manifest`, `root`, `strict` |
+| `sigillum_verify_manifest` | A delivery arrives: check every file its manifest or `SHA256SUMS` text lists, under `root` | `manifest`, `root`, `strict` |
 | `sigillum_verify_sig` | Verify detached OpenSSH signature via `ssh-keygen -Y` | `path`, `sig`, `signers`, `namespace`, `principal`, `raw` |
+
+Every path an MCP tool is given (and every path on a manifest line it checks) stays inside the server's working folder: absolute paths, `..`, symbolic links, and on Windows drive segments (`x/D:/...`), alternate data streams (`a.txt:s`), names ending in `.` or a space and bare device names (`NUL`) are refused with "pass a path relative to the root <folder>".
 
 MCP client configuration:
 

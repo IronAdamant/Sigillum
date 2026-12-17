@@ -44,29 +44,32 @@ Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-
    - Invalid UTF-8 under `c1` is an error (never lossy).
    - Unknown scheme is an error (never a mismatch).
    - Unknown CLI flags and unknown MCP arguments are errors.
-   - `verify-sig` fails closed on missing `ssh-keygen`, untrusted signers, invalid signature format, wrong namespace/principal, tampered content, symlinks, non-regular files, and `..` traversal.
-   - MCP path arguments (`path`, `sig`, `signers`, `paths`, `root`) must stay strictly inside the working folder (no absolute paths, no `..`, no symlinks, no control characters).
+   - `verify-sig` fails closed on missing `ssh-keygen`, untrusted signers, invalid signature format, wrong namespace/principal, tampered content, symlinks, non-regular files, and `..` traversal. A file `ssh-keygen` cannot open is "could not read <file>" (exit 2), never "signer not trusted".
+   - MCP path arguments (`path`, `sig`, `signers`, `paths`, `root`, and paths on manifest lines) must stay strictly inside the working folder (no absolute paths, no `..`, no symlinks, no control characters; on Windows no segment with `:`, none ending in `.` or a space, no bare device name). Every check goes through `manifest::normalise_under`; the error names the root.
 6. **MCP budgets & protocol:** `MAX_LINE = 4 * 1024 * 1024` (4 MiB), `MAX_ITEMS = 1000`, `MAX_PATHS = 1000`, `MAX_FILES = 10_000`. Supported MCP protocol versions: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
 7. **Hygiene & style:**
    - No `TODO` or `FIXME` markers in `src/`.
    - Docs use Australian spelling (`canonicalise`, `normalise`, `licence`) and plain ASCII: no em-dashes.
    - `conformance/vectors.json` is append-only and regenerated only via `conformance/generate.py`.
 
-## Section 2 (`v0.4.0`) Features & Schemas
+## Features & Schemas
 
 ### 1. Detached OpenSSH Signature Verification
 - **CLI:** `sigillum verify-sig --signers FILE --sig FILE [--namespace NS] [--principal ID] [--raw] [--json] FILE` (use `-` for stdin). Default namespace: `sigillum`.
 - **MCP tool (`sigillum_verify_sig`):**
   - Input: `path` (required), `sig` (required), `signers` (required), `namespace` (optional, default `"sigillum"`), `principal` (optional; resolved via `ssh-keygen -Y find-principals` when omitted), `raw` (optional bool, default `false` = `sha256-c1` canonical bytes).
   - Output JSON: `{ valid, path, sig, signers, namespace, principal?, scheme, stamp, backend: "ssh-keygen", error? }`.
-  - Exit codes (CLI): `0` valid, `1` invalid/untrusted/tampered, `2` usage/file/symlink/UTF-8/missing `ssh-keygen`.
+  - Exit codes (CLI): `0` valid, `1` invalid/untrusted/tampered, `2` usage/file/symlink/UTF-8/missing `ssh-keygen`/a file `ssh-keygen` could not open.
+  - Signing (default c1): `sigillum canon FILE | ssh-keygen -Y sign -f KEY -n sigillum > FILE.sig`; with `--raw`: `ssh-keygen -Y sign -f KEY -n sigillum FILE`. A CRLF file signed the raw way verifies only with `--raw`.
+  - On Windows, `verify_sig::for_ssh_keygen` passes `\\?\C:\...` paths in plain form (Git for Windows' `ssh-keygen` cannot open the long form).
 
 ### 2. MCP Path Containment & Raw Streaming
-- `sigillum_hash` (`path`), `sigillum_verify` (`path`), `sigillum_verify_sig` (`path`, `sig`, `signers`), and `sigillum_verify_manifest` (`root`) enforce `manifest::contained_file` / `manifest::contained_dir` (refusing absolute paths, `..`, and symlinks along any path segment).
+- `sigillum_hash` (`path`), `sigillum_verify` (`path`), `sigillum_verify_sig` (`path`, `sig`, `signers`), `sigillum_manifest` (`paths`) and `sigillum_verify_manifest` (`root`, manifest lines) enforce `manifest::contained_file` / `manifest::contained_dir` / `manifest::normalise_under` (refusing absolute paths, `..`, symlinks along any path segment, and on Windows drive segments, alternate data streams, names ending in `.` or a space, and bare device names). Tested with the reported call in `tests/mcp.rs` `mcp_windows_paths_never_leave_the_working_folder`.
 - Raw `sha256:` file operations stream via `stream::raw_file` instead of loading entire files into memory.
 
-### 3. Strict Manifest Verification
-- **CLI:** `sigillum verify --manifest FILE [--root DIR] [--strict]` prints `UNLISTED  <path>` and exits `1` if extra regular files exist under `--root` (skipping `.git`, refusing symlinks).
+### 3. Checking a Delivery (manifests, SHA256SUMS, strict mode)
+- `verify --manifest` / `sigillum_verify_manifest` also read `sha256sum` lines (`<64 hex>  <path>`, `<64 hex> *<path>`, `\`-escaped names) as `sha256:` stamps, so a `SHA256SUMS` file checks as it is (`manifest::sha256sum_line`).
+- **CLI:** `sigillum verify --manifest FILE [--root DIR] [--strict]` prints `UNLISTED  <path>` and exits `1` if extra regular files exist under `--root` (skipping `.git`, refusing symlinks). The manifest FILE itself, when under the root, is not counted.
 - **MCP (`sigillum_verify_manifest`):** accepts `strict: true` (default `false`); returns `{ stamp, all_match, checked, ok, failures }`, where unlisted entries have `{ path, status: "unlisted" }`.
 
 ### MCP Tool Inventory (6 Tools, All `readOnlyHint: true`)
@@ -86,11 +89,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-On Windows PowerShell, if Windows Defender flags stripped release binaries, build with debug info enabled:
-
-```powershell
-$env:CARGO_PROFILE_RELEASE_DEBUG = 'true'; cargo build --release --locked
-```
+The release profile sets `debug = false` and `strip = "debuginfo"`, so a release binary carries no debug info even when `CARGO_PROFILE_RELEASE_DEBUG` is set (about 1.5 MB instead of 10.7 MB; held by `tests/zero_deps.rs`).
 
 ## Gotchas & Safety Notes
 

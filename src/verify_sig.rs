@@ -205,17 +205,60 @@ fn concise_error(stderr: &[u8], stdout: &[u8], fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// The path to hand `ssh-keygen`. On Windows a verbatim path
+/// (`\\?\C:\...`, `\\?\UNC\server\share\...`) is written in its plain form:
+/// the `ssh-keygen` that ships with Git for Windows cannot open the verbatim
+/// form (it reads the backslashes as escapes), while the one in
+/// `System32\OpenSSH` can open both. Other paths are passed unchanged.
+pub fn for_ssh_keygen(p: &Path) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            if let Some(unc) = rest.strip_prefix(r"UNC\") {
+                return PathBuf::from(format!(r"\\{unc}"));
+            }
+            let b = rest.as_bytes();
+            if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    p.to_path_buf()
+}
+
+/// When `ssh-keygen` failed because it could not open one of the files it
+/// was given, the error that says so (exit 2): "could not read <file>".
+/// Never "signer not trusted": an unreadable file proves nothing about the
+/// signature. `None` for any other failure.
+fn unreadable(stderr: &[u8], sig_label: &str, signers_label: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let said = first_line(stderr).unwrap_or_default();
+    let which = if text.contains("Couldn't read signature file")
+        || text.contains("Couldn't open signature file")
+    {
+        sig_label.to_string()
+    } else if text.contains("allowed keys file") || text.contains("allowed signers file") {
+        signers_label.to_string()
+    } else if text.contains("No such file or directory") || text.contains("Permission denied") {
+        format!("{sig_label} or {signers_label}")
+    } else {
+        return None;
+    };
+    Some(format!(
+        "could not read {which}: ssh-keygen could not open it ({said}); pass a plain path to a readable file"
+    ))
+}
+
 /// Ask `ssh-keygen -Y find-principals` which allowed_signers principal(s)
 /// match the signature key. `Ok(Err(reason))` is a clean verification
 /// mismatch (exit 1); `Err(e)` is an operational error (exit 2).
-fn find_principals(signers: &Path, sig: &Path) -> Result<Result<Vec<String>, String>, String> {
+fn find_principals(req: &Request<'_>) -> Result<Result<Vec<String>, String>, String> {
     let out = Command::new("ssh-keygen")
         .arg("-Y")
         .arg("find-principals")
         .arg("-f")
-        .arg(signers)
+        .arg(for_ssh_keygen(req.signers_path))
         .arg("-s")
-        .arg(sig)
+        .arg(for_ssh_keygen(req.sig_path))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -223,6 +266,9 @@ fn find_principals(signers: &Path, sig: &Path) -> Result<Result<Vec<String>, Str
         .map_err(spawn_err)?;
 
     if !out.status.success() {
+        if let Some(e) = unreadable(&out.stderr, req.sig_label, req.signers_label) {
+            return Err(e);
+        }
         let stderr = String::from_utf8_lossy(&out.stderr);
         let reason = if stderr.contains("parse signature") || stderr.contains("sshsig") {
             concise_error(&out.stderr, &out.stdout, "invalid signature format")
@@ -265,23 +311,21 @@ fn write_payload(payload: &Payload<'_>, stdin: &mut impl Write) -> io::Result<()
 /// `Ok(Ok(()))` on valid signature, `Ok(Err(reason))` on verification
 /// failure (exit 1), and `Err(e)` on spawn/IO failure (exit 2).
 fn verify_one(
-    signers: &Path,
-    sig: &Path,
+    req: &Request<'_>,
     principal: &str,
-    namespace: &str,
     payload: &Payload<'_>,
 ) -> Result<Result<(), String>, String> {
     let mut child = Command::new("ssh-keygen")
         .arg("-Y")
         .arg("verify")
         .arg("-f")
-        .arg(signers)
+        .arg(for_ssh_keygen(req.signers_path))
         .arg("-I")
         .arg(principal)
         .arg("-n")
-        .arg(namespace)
+        .arg(req.namespace)
         .arg("-s")
-        .arg(sig)
+        .arg(for_ssh_keygen(req.sig_path))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -300,6 +344,8 @@ fn verify_one(
     }
     if out.status.success() {
         Ok(Ok(()))
+    } else if let Some(e) = unreadable(&out.stderr, req.sig_label, req.signers_label) {
+        Err(e)
     } else {
         Ok(Err(concise_error(
             &out.stderr,
@@ -342,7 +388,7 @@ pub fn verify_detached(req: &Request<'_>) -> Result<Outcome, String> {
 
     let (candidates, explicit) = match req.principal {
         Some(p) => (vec![p.to_string()], true),
-        None => match find_principals(req.signers_path, req.sig_path)? {
+        None => match find_principals(req)? {
             Ok(list) => (list, false),
             Err(reason) => return Ok(make_outcome(false, None, Some(reason))),
         },
@@ -350,13 +396,7 @@ pub fn verify_detached(req: &Request<'_>) -> Result<Outcome, String> {
 
     let mut last_err = None;
     for candidate in &candidates {
-        match verify_one(
-            req.signers_path,
-            req.sig_path,
-            candidate,
-            req.namespace,
-            &payload,
-        )? {
+        match verify_one(req, candidate, &payload)? {
             Ok(()) => return Ok(make_outcome(true, Some(candidate.clone()), None)),
             Err(reason) => last_err = Some(reason),
         }
@@ -390,6 +430,43 @@ mod tests {
         for bad in ["", "a b", "a\nb", "\x1b"] {
             assert!(validate_principal(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_a_verdict() {
+        // What ssh-keygen (Git's and System32's) print when they cannot open
+        // a file they were given.
+        let sig =
+            b"Couldn't read signature file: No such file or directory\nNo principal matched.\n";
+        let e = unreadable(sig, "f.sig", "signers").unwrap();
+        assert!(e.starts_with("could not read f.sig: "), "{e}");
+        let keys =
+            b"Unable to open allowed keys file \"\\\\?C:Users\": No such file or directory\n";
+        let e = unreadable(keys, "f.sig", "signers").unwrap();
+        assert!(e.starts_with("could not read signers: "), "{e}");
+        let denied = b"sshsig: Permission denied\n";
+        assert!(unreadable(denied, "f.sig", "signers").is_some());
+        // Real verdicts stay verdicts.
+        for verdict in [
+            &b"No principal matched.\n"[..],
+            b"Signature verification failed: incorrect signature\nCould not verify signature.\n",
+            b"Couldn't parse signature: invalid format\n",
+        ] {
+            assert_eq!(unreadable(verdict, "f.sig", "signers"), None);
+        }
+    }
+
+    #[test]
+    fn verbatim_paths_are_passed_in_plain_form() {
+        let plain = for_ssh_keygen(Path::new(r"\\?\C:\a\b.sig"));
+        let unc = for_ssh_keygen(Path::new(r"\\?\UNC\srv\share\b.sig"));
+        if cfg!(windows) {
+            assert_eq!(plain, Path::new(r"C:\a\b.sig"));
+            assert_eq!(unc, Path::new(r"\\srv\share\b.sig"));
+        } else {
+            assert_eq!(plain, Path::new(r"\\?\C:\a\b.sig"));
+        }
+        assert_eq!(for_ssh_keygen(Path::new("a/b.sig")), Path::new("a/b.sig"));
     }
 
     #[test]

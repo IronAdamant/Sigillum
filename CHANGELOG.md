@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- MCP path containment on Windows: a path segment holding `:` (a drive such
+  as `x/D:/...`, which replaced the whole path when joined, or an alternate
+  data stream such as `a.txt:s`), a segment ending in `.` or a space, and a
+  bare device name (`NUL`, `CON`, `COM1`...) are refused in every path an
+  MCP tool takes (`path`, `paths`, `root`, `sig`, `signers`, items) and on
+  manifest lines. A field report showed `sigillum_hash` returning the stamp
+  of a file on another drive, and `sigillum_verify_manifest` taking the same
+  form as `root`. The CLI is unchanged (its paths are the caller's own).
+- Refused paths now say what to do: "pass a path relative to the root
+  <folder>", naming the folder, in place of "manifest paths are relative to
+  the root".
+- A delivery is one call: `sigillum verify --manifest` and
+  `sigillum_verify_manifest` also read `sha256sum` output (`<64 hex>  <path>`
+  and `<64 hex> *<path>` lines, escaped names, `./` paths) as `sha256:`
+  stamps of the exact bytes, so a `SHA256SUMS` file checks as it is. The
+  tool's description now leads with that moment. Stamps and schemes are
+  unchanged.
+- `--strict` no longer reports the manifest file itself as `UNLISTED` when it
+  lies under the root (the README's own example failed).
+- `verify-sig`: a file `ssh-keygen` could not open is now an error, "could
+  not read <file>" (exit 2), not "signer not trusted" (exit 1). On Windows a
+  `\\?\C:\...` path is passed to `ssh-keygen` in its plain form, so Git for
+  Windows' `ssh-keygen` verifies it as `System32\OpenSSH`'s does (a valid
+  signature was reported as untrusted).
+- Docs and `sigillum help` show the commands that sign a file, for c1
+  (`sigillum canon FILE | ssh-keygen -Y sign ...`, CRLF files included) and
+  for `--raw`.
+- Release builds carry no debug info: `[profile.release]` sets
+  `debug = false` and `strip = "debuginfo"`. A build with
+  `CARGO_PROFILE_RELEASE_DEBUG=true` was 10.7 MB (12 debug sections) and is
+  now 1.5 MB (none). The AGENTS.md advice to build with debug info is gone.
+
 ## 0.4.0 (2026-12-13)
 
 - Detached OpenSSH signature verification (zero external crates):

@@ -158,8 +158,10 @@ sigillum canon [FILE]                 the c1 bytes
 sigillum manifest [--raw] [--stamp] [--files-from FILE|-] PATH...
                                       a manifest (section 9); --stamp prints
                                       only the manifest's own stamp
-sigillum verify --manifest FILE [--root DIR]
+sigillum verify --manifest FILE [--root DIR] [--strict]
                                       "OK", "MISMATCH" or "MISSING" per file
+                                      (and "UNLISTED" with --strict); FILE may
+                                      also be a sha256sum file (section 9)
 sigillum embed-check [--json] FILE    is FILE the latest released core copy
 sigillum ready [--json]               readiness line (always ready)
 sigillum mcp                          the MCP server
@@ -181,7 +183,8 @@ memory stays small however large the file. c1 reads the whole file.
 | `sigillum_verify` | `content` or `path`; `expected`; `scheme` (only for a bare digest) | `{"match","expected","actual"}` |
 | `sigillum_canonicalise` | `content` | `{"canonical","changed"}` |
 | `sigillum_manifest` | `paths` (1 to 1000); `raw` | `{"manifest","stamp","files"}` |
-| `sigillum_verify_manifest` | `manifest` (the text); `root` | `{"stamp","all_match","checked","ok","failures"}` |
+| `sigillum_verify_manifest` | `manifest` (the text, format 1 or sha256sum); `root`; `strict` | `{"stamp","all_match","checked","ok","failures"}` |
+| `sigillum_verify_sig` | `path`, `sig`, `signers`; `namespace`; `principal`; `raw` | `{"valid","path","sig","signers","namespace","principal","scheme","stamp","backend","error"}` |
 
 `scheme` takes `c1` (the default) or `raw`, or the full names. `sigillum_hash`
 and `sigillum_verify` also take `items`, a list of argument objects (1 to
@@ -191,8 +194,18 @@ the whole call and names the item. Unknown arguments are errors. A `path` is
 read relative to the server's working folder, and a `path` result includes
 it. The manifest tools read relative to the same folder (or `root`), stamp
 or check at most 10000 files, and list in `failures` only the files that are
-not ok (`status` `mismatch` with `actual`, `missing`, or `error`). All five
-tools are read-only.
+not ok (`status` `mismatch` with `actual`, `missing`, `unlisted` with
+`strict`, or `error`). All six tools are read-only.
+
+No path an MCP tool is given (`path`, `paths`, `root`, `sig`, `signers`, or
+a path on a manifest line) reaches outside the working folder: an absolute
+path, a `..` segment, a symbolic link on the way, or a control character is
+refused, and on Windows so is a segment that Windows would not read as a
+plain name in its folder: one holding `:` (a drive such as `D:`, which would
+replace the path before it, or an alternate data stream such as `a.txt:s`),
+one ending in `.` or a space, and a bare device name (`CON`, `NUL`, `COM1`
+and the like). The error says to pass a path relative to the root and
+names that folder.
 
 ## 8. Out of scope for the core
 
@@ -264,7 +277,20 @@ Checking one (`sigillum verify --manifest FILE [--root DIR]`):
   error.
 
 Files that are not listed are not checked: a manifest says what it covers,
-not that nothing else exists.
+not that nothing else exists. With `--strict` (`strict: true`) every regular
+file under the root (skipping `.git`) must be listed, and each one that is
+not is reported `UNLISTED  <path>` (exit 1); the manifest file itself, when
+it lies under the root, is not counted, since it cannot list its own stamp.
+
+**sha256sum files.** The checker also reads the lines `sha256sum` writes,
+so a `SHA256SUMS` file that came with a delivery checks as it is:
+`<64 hex>  <path>` (text mode) and `<64 hex> *<path>` (binary mode), with
+upper- or lower-case hex, and a leading `\` when the name was escaped
+(`\\`, `\n`, `\r`). The digest is of the file's exact bytes, so each such
+line is read as a `sha256:` stamp; nothing about c1 changes. Its path is
+read as a path given to `manifest` is (`./a` is `a`), and is held to the
+same rules. Both kinds of line may share one file. A builder never writes
+this form.
 
 The cases in `conformance/vectors.json` under `manifests` (written by
 `conformance/generate.py`) check a builder: create the files, build from the

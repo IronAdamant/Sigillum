@@ -31,7 +31,7 @@ const CONTENT: Param = Param {
 const PATH: Param = Param {
     name: "path",
     kind: "string",
-    description: "A regular file to read, relative to the server's working folder (no absolute paths, no `..`, no symlinks). Give content or path, not both.",
+    description: "A regular file to read, relative to the server's working folder (no absolute paths, drive letters, `..` or symlinks). Give content or path, not both.",
 };
 const SCHEME: Param = Param {
     name: "scheme",
@@ -52,7 +52,7 @@ const ITEMS: Param = Param {
 const PATHS: Param = Param {
     name: "paths",
     kind: "string-array",
-    description: "Files and directories, relative to the server's working folder (no absolute paths, no `..`). Directories are walked, skipping .git; symbolic links are refused. 1 to 1000 entries, at most 10000 files.",
+    description: "Files and directories, relative to the server's working folder (no absolute paths, drive letters or `..`). Directories are walked, skipping .git; symbolic links are refused. 1 to 1000 entries, at most 10000 files.",
 };
 const RAW: Param = Param {
     name: "raw",
@@ -62,13 +62,12 @@ const RAW: Param = Param {
 const MANIFEST: Param = Param {
     name: "manifest",
     kind: "string",
-    description:
-        "The manifest text: one `<stamp>  <path>` line per file, as sigillum_manifest returns it.",
+    description: "The manifest text: one `<stamp>  <path>` line per file, as sigillum_manifest returns it, or the text of a sha256sum file such as SHA256SUMS (`<64 hex>  <path>` or `<64 hex> *<path>` lines, read as sha256: stamps of the exact bytes).",
 };
 const ROOT: Param = Param {
     name: "root",
     kind: "string",
-    description: "The folder the manifest's paths are relative to (relative to the working folder, no `..`, no symlinks). Default: the working folder.",
+    description: "The folder the manifest's paths are relative to (relative to the working folder; no absolute paths, drive letters, `..` or symlinks). Default: the working folder.",
 };
 const STRICT: Param = Param {
     name: "strict",
@@ -79,17 +78,17 @@ const SIG_PATH: Param = Param {
     name: "path",
     kind: "string",
     description:
-        "File to verify, relative to the working folder (no absolute paths, no `..`, no symlinks).",
+        "File to verify, relative to the working folder (no absolute paths, drive letters, `..` or symlinks).",
 };
 const SIG: Param = Param {
     name: "sig",
     kind: "string",
-    description: "Detached OpenSSH signature file, relative to the working folder (no absolute paths, no `..`, no symlinks).",
+    description: "Detached OpenSSH signature file, relative to the working folder (no absolute paths, drive letters, `..` or symlinks).",
 };
 const SIGNERS: Param = Param {
     name: "signers",
     kind: "string",
-    description: "OpenSSH allowed_signers file, relative to the working folder (no absolute paths, no `..`, no symlinks).",
+    description: "OpenSSH allowed_signers file, relative to the working folder (no absolute paths, drive letters, `..` or symlinks).",
 };
 const NAMESPACE: Param = Param {
     name: "namespace",
@@ -134,7 +133,7 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sigillum_verify_manifest",
-        description: "Check every file a manifest lists. all_match true: none changed. failures lists each file that is a mismatch (with its actual stamp), missing, unlisted (when strict is true), or could not be checked. An unknown scheme in the manifest is an error, not a mismatch.",
+        description: "A delivery arrives: check it in one call before you use it. Pass the manifest or SHA256SUMS text that came with the files; every file it lists is checked under root. all_match true: none changed. failures lists each file that is a mismatch (with its actual stamp), missing, unlisted (when strict is true), or could not be checked. An unknown scheme in the manifest is an error, not a mismatch.",
         params: &[MANIFEST, ROOT, STRICT],
         run: run_verify_manifest,
     },

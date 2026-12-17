@@ -742,3 +742,105 @@ fn verify_sig_mcp_roundtrip_and_containment() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The `ssh-keygen` programs a Windows machine may have: the one that ships
+/// with Git for Windows and the one in `System32\OpenSSH`. Each is run with
+/// its own folder first on PATH.
+#[cfg(windows)]
+fn windows_ssh_keygen_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for var in ["ProgramFiles", "ProgramW6432"] {
+        if let Ok(pf) = std::env::var(var) {
+            dirs.push(PathBuf::from(pf).join("Git").join("usr").join("bin"));
+        }
+    }
+    if let Ok(root) = std::env::var("SystemRoot") {
+        dirs.push(PathBuf::from(root).join("System32").join("OpenSSH"));
+    }
+    dirs.retain(|d| d.join("ssh-keygen.exe").is_file());
+    dirs.dedup();
+    dirs
+}
+
+#[cfg(windows)]
+fn run_cli_with_path_first(dir: &Path, first: &Path, args: &[&str]) -> (i32, String, String) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut parts = vec![first.to_path_buf()];
+    parts.extend(std::env::split_paths(&path));
+    let out = Command::new(env!("CARGO_BIN_EXE_sigillum"))
+        .current_dir(dir)
+        .env("PATH", std::env::join_paths(parts).unwrap())
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// A field report: a valid signature given as `\\?\C:\...` paths was
+/// reported "signer not trusted", because Git's `ssh-keygen` cannot open
+/// that form. Now the plain form is passed on, so it verifies with either
+/// `ssh-keygen`; and a file `ssh-keygen` cannot open is "could not read"
+/// (exit 2), never a verdict on the signature.
+#[cfg(windows)]
+#[test]
+fn verify_sig_windows_verbatim_paths_and_unreadable_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = fresh("verbatim");
+    let (key, pub_key) = gen_key(&dir, "reviewer");
+    std::fs::write(dir.join("allowed_signers"), format!("rev {pub_key}\n")).unwrap();
+    sign_bytes(&dir, &key, "sigillum", "f.txt", b"hello\n");
+    let full = std::fs::canonicalize(&dir).unwrap();
+    let full = full.to_str().unwrap();
+    assert!(full.starts_with(r"\\?\"), "{full}");
+    let signers = format!(r"{full}\allowed_signers");
+    let sig = format!(r"{full}\f.txt.sig");
+    let file = format!(r"{full}\f.txt");
+    let dirs = windows_ssh_keygen_dirs();
+    assert!(!dirs.is_empty(), "no ssh-keygen found");
+    for kg in &dirs {
+        let args = [
+            "verify-sig",
+            "--signers",
+            signers.as_str(),
+            "--sig",
+            sig.as_str(),
+            file.as_str(),
+        ];
+        let (code, out, err) = run_cli_with_path_first(&dir, kg, &args);
+        assert_eq!(code, 0, "{}: {out}{err}", kg.display());
+        assert!(out.starts_with("OK  "), "{}: {out}", kg.display());
+
+        // Held open with no sharing: ssh-keygen cannot open the signature.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("f.txt.sig"))
+            .unwrap();
+        let (code, out, err) = run_cli_with_path_first(
+            &dir,
+            kg,
+            &[
+                "verify-sig",
+                "--signers",
+                "allowed_signers",
+                "--sig",
+                "f.txt.sig",
+                "f.txt",
+            ],
+        );
+        drop(lock);
+        assert_eq!(code, 2, "{}: {out}{err}", kg.display());
+        assert!(
+            err.contains("could not read f.txt.sig"),
+            "{}: {err}",
+            kg.display()
+        );
+        assert!(!out.contains("not trusted"), "{}: {out}", kg.display());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

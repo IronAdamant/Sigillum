@@ -15,11 +15,16 @@ Usage:
                                         directories are walked (skipping .git);
                                         --stamp prints only the manifest's own stamp
   sigillum verify --manifest FILE [--root DIR] [--strict]
-                                        check every file a manifest lists
-                                        (--strict fails on unlisted files)
+                                        a delivery arrives: check every file its
+                                        manifest or SHA256SUMS file lists
+                                        (--strict fails on unlisted files; the
+                                        manifest file itself is not one)
   sigillum verify-sig --signers FILE --sig FILE [--namespace NS]
                       [--principal ID] [--raw] [--json] FILE
-                                        verify a detached OpenSSH signature
+                                        verify a detached OpenSSH signature;
+                                        sign with: sigillum canon FILE |
+                                        ssh-keygen -Y sign -f KEY -n sigillum > FILE.sig
+                                        (--raw: ssh-keygen -Y sign -f KEY -n sigillum FILE)
   sigillum embed-check [--json] FILE    is FILE the latest released sigillum_core.rs?
   sigillum ready [--json]               readiness line for Mem-Harness
   sigillum mcp                          run the stdio MCP server (same as sigillum-mcp)

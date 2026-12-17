@@ -485,3 +485,156 @@ fn mcp_read_calls_create_zero_files() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A field report: from a folder on C:, `sigillum_hash` with
+/// `x/D:/<repo>/Cargo.toml` returned that file's stamp, and
+/// `sigillum_verify_manifest` took the same form as `root`: a `D:` segment
+/// replaced everything before it. Every tool that takes a path is checked
+/// with that form and with the other Windows forms that leave the folder.
+#[cfg(windows)]
+#[test]
+fn mcp_windows_paths_never_leave_the_working_folder() {
+    let dir = temp_tree("windrive");
+    let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let outside = outside.to_str().unwrap().replace('\\', "/");
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    let drive_seg = format!("x/{outside}");
+    let stamp = sigillum::hash(
+        &std::fs::read(env!("CARGO_MANIFEST_DIR").to_string() + "/Cargo.toml").unwrap(),
+        sigillum::Scheme::C1,
+    )
+    .unwrap()
+    .to_string();
+    let forms = [
+        drive_seg.clone(),
+        format!("x/{}", &outside[..2]) + "Cargo.toml",
+        "docs/a.md:stream".to_string(),
+        "docs/a.md::$DATA".to_string(),
+        format!("//?/{outside}"),
+        format!("\\\\?\\{}", outside.replace('/', "\\")),
+        "\\\\localhost\\c$\\Windows\\win.ini".to_string(),
+        "docs/a.md.".to_string(),
+        "NUL".to_string(),
+    ];
+    for form in &forms {
+        let p = Value::str(form.as_str());
+        let calls = [
+            ("sigillum_hash", Value::obj(vec![("path", p.clone())])),
+            (
+                "sigillum_verify",
+                Value::obj(vec![
+                    ("path", p.clone()),
+                    ("expected", Value::str(stamp.as_str())),
+                ]),
+            ),
+            (
+                "sigillum_hash",
+                Value::obj(vec![(
+                    "items",
+                    Value::Array(vec![Value::obj(vec![("path", p.clone())])]),
+                )]),
+            ),
+            (
+                "sigillum_manifest",
+                Value::obj(vec![("paths", Value::Array(vec![p.clone()]))]),
+            ),
+            (
+                "sigillum_verify_manifest",
+                Value::obj(vec![
+                    (
+                        "manifest",
+                        Value::str(format!("{stamp}  Cargo.toml\n").as_str()),
+                    ),
+                    ("root", p.clone()),
+                ]),
+            ),
+            (
+                "sigillum_verify_manifest",
+                Value::obj(vec![(
+                    "manifest",
+                    Value::str(format!("{stamp}  {form}\n").as_str()),
+                )]),
+            ),
+            (
+                "sigillum_verify_manifest",
+                Value::obj(vec![(
+                    "manifest",
+                    Value::str(format!("{}  {form}\n", &stamp["sha256-c1:".len()..]).as_str()),
+                )]),
+            ),
+            (
+                "sigillum_verify_sig",
+                Value::obj(vec![
+                    ("path", p.clone()),
+                    ("sig", Value::str("docs/a.md")),
+                    ("signers", Value::str("docs/a.md")),
+                ]),
+            ),
+            (
+                "sigillum_verify_sig",
+                Value::obj(vec![
+                    ("path", Value::str("docs/a.md")),
+                    ("sig", p.clone()),
+                    ("signers", Value::str("docs/a.md")),
+                ]),
+            ),
+            (
+                "sigillum_verify_sig",
+                Value::obj(vec![
+                    ("path", Value::str("docs/a.md")),
+                    ("sig", Value::str("docs/a.md")),
+                    ("signers", p.clone()),
+                ]),
+            ),
+        ];
+        for (tool, args) in calls {
+            let (err, text) = call_in(&dir, tool, &args.to_json());
+            assert!(err, "{tool} {form}: {text}");
+            assert!(!text.contains(&stamp[11..]), "{tool} {form} leaked: {text}");
+            assert!(!text.contains("all_match"), "{tool} {form}: {text}");
+        }
+    }
+    // The error says what to do: name a path under the working folder.
+    let (_, text) = call_in(
+        &dir,
+        "sigillum_hash",
+        &Value::obj(vec![("path", Value::str(drive_seg.as_str()))]).to_json(),
+    );
+    assert!(text.contains("pass a path relative to the root "), "{text}");
+    let (_, text) = call_in(
+        &dir,
+        "sigillum_hash",
+        &Value::obj(vec![(
+            "path",
+            Value::str(format!("{repo}/Cargo.toml").as_str()),
+        )])
+        .to_json(),
+    );
+    assert!(
+        text.contains("is absolute; pass a path relative to the root "),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The tool's moment: a delivery arrives with a SHA256SUMS file; its text
+/// is passed as it is and every file is checked in one call.
+#[test]
+fn verify_manifest_takes_sha256sums_text() {
+    let dir = temp_tree("sums");
+    let hex = |b: &[u8]| sigillum::sha256::hex(&sigillum::sha256::digest(b));
+    let sums = format!(
+        "{}  ./docs/a.md\n{} *logo.bin\n",
+        hex(b"hello\r\n"),
+        hex(b"\x00\xff")
+    );
+    let args = Value::obj(vec![("manifest", Value::str(sums.as_str()))]).to_json();
+    let (err, text) = call_in(&dir, "sigillum_verify_manifest", &args);
+    assert!(!err, "{text}");
+    assert!(text.contains(r#""all_match":true"#), "{text}");
+    assert!(text.contains(r#""checked":2"#), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -17,6 +17,12 @@ default-run = "sigillum"
 
 [dev-dependencies]
 
+# A release build carries no debug info, even when CARGO_PROFILE_RELEASE_DEBUG
+# asks for it: `strip` removes it at link time (1.5 MB instead of 10.7 MB).
+[profile.release]
+debug = false
+strip = "debuginfo"
+
 [[bin]]
 name = "sigillum"
 path = "src/main.rs"

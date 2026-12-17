@@ -123,9 +123,14 @@ pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
         }
     }
     if strict {
+        // The manifest file itself, when it lies under the root, is not an
+        // unlisted delivery: it cannot list its own stamp.
+        let own = (file != "-")
+            .then(|| manifest_under_root(Path::new(file), root))
+            .flatten();
         match manifest::unlisted(root, &lines, usize::MAX) {
             Ok(extra) => {
-                for path in extra {
+                for path in extra.into_iter().filter(|p| Some(p) != own.as_ref()) {
                     failed = true;
                     println!("UNLISTED  {path}");
                 }
@@ -143,6 +148,16 @@ pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
     } else {
         OK
     })
+}
+
+/// The manifest path of `file` under `root` (`/`-separated), when the file
+/// lies inside that folder.
+fn manifest_under_root(file: &Path, root: &Path) -> Option<String> {
+    let file = std::fs::canonicalize(file).ok()?;
+    let root = std::fs::canonicalize(root).ok()?;
+    let rel = file.strip_prefix(&root).ok()?;
+    let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+    Some(parts?.join("/"))
 }
 
 /// `sigillum verify-sig --signers FILE --sig FILE [--namespace NS] [--principal ID] [--raw] [--json] FILE`

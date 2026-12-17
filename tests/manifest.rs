@@ -272,3 +272,70 @@ fn strict_manifest_mode_catches_unlisted_and_symlinks() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// "A delivery arrives" is one call: a `SHA256SUMS` file as `sha256sum`
+/// writes it (text mode `  `, binary mode ` *`, `./` paths, CRLF) checks
+/// as it is, and a changed file is a mismatch under `sha256:`.
+#[test]
+fn verify_reads_sha256sum_files() {
+    let root = fresh("sums");
+    put(&root, "ref/a.txt", b"alpha\r\n");
+    put(&root, "ref/b.bin", b"\x00\x01\x02");
+    let hex = |b: &[u8]| sigillum::sha256::hex(&sigillum::sha256::digest(b));
+    let sums = format!(
+        "{}  ./ref/a.txt\r\n{} *ref/b.bin\r\n",
+        hex(b"alpha\r\n"),
+        hex(b"\x00\x01\x02")
+    );
+    put(&root, "SHA256SUMS", sums.as_bytes());
+    let (code, out, err) = run_in(&root, &["verify", "--manifest", "SHA256SUMS"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out, "OK  ref/a.txt\nOK  ref/b.bin\n");
+    // The SHA256SUMS file itself is not an unlisted file under --strict.
+    let (code, out, err) = run_in(&root, &["verify", "--manifest", "SHA256SUMS", "--strict"]);
+    assert_eq!(code, 0, "{out}{err}");
+    // sha256sum stamps exact bytes: a CRLF to LF change is a mismatch.
+    put(&root, "ref/a.txt", b"alpha\n");
+    let (code, out, _) = run_in(&root, &["verify", "--manifest", "SHA256SUMS"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("MISMATCH  ref/a.txt\n  expected sha256:"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The README's example: a manifest written into the folder it covers
+/// passes `--strict` (it cannot list its own stamp); any other new file
+/// still fails as unlisted.
+#[test]
+fn strict_does_not_count_the_manifest_itself() {
+    let root = fresh("strict-self");
+    put(&root, "docs/a.md", b"# A\n");
+    let (_, text, _) = run_in(&root, &["manifest", "docs"]);
+    put(&root, "delivered.txt", text.as_bytes());
+    let (code, out, err) = run_in(
+        &root,
+        &[
+            "verify",
+            "--manifest",
+            "delivered.txt",
+            "--root",
+            ".",
+            "--strict",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!out.contains("UNLISTED"), "{out}");
+    put(&root, "extra.txt", b"x\n");
+    let (code, out, _) = run_in(
+        &root,
+        &["verify", "--manifest", "./delivered.txt", "--strict"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("UNLISTED  extra.txt") && !out.contains("UNLISTED  delivered.txt"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -26,7 +26,8 @@ pub struct Server {
 pub const INSTRUCTIONS: &str = "Sigillum stamps content so drift is caught at the moment of use. \
 sigillum_hash returns a stamp (sha256-c1:<64 hex> for text); store it next to the content. \
 Before trusting content you were handed with a stamp, call sigillum_verify: match false means it \
-changed since it was stamped, so re-read the source. c1 (the default) ignores line-ending and \
+changed since it was stamped, so re-read the source. When a delivery of files arrives with a \
+manifest or a SHA256SUMS file, check it first with one sigillum_verify_manifest call. c1 (the default) ignores line-ending and \
 trailing-whitespace differences; raw (sha256:) hashes bytes exactly. A stamp proves content is \
 unchanged only if the stamp itself came from a trusted place.";
 
