@@ -802,7 +802,20 @@ fn verify_sig_windows_verbatim_paths_and_unreadable_files() {
     let file = format!(r"{full}\f.txt");
     let dirs = windows_ssh_keygen_dirs();
     assert!(!dirs.is_empty(), "no ssh-keygen found");
+    let mut ran_usable = 0usize;
     for kg in &dirs {
+        // Probe whether this ssh-keygen can start in the current environment
+        // (MSYS2 ssh-keygen aborts with 0xc0000142 inside restricted Windows
+        // AppContainer sandboxes). If it cannot start, verify Sigillum exits 2
+        // ("did not run to a verdict") rather than "signer not trusted".
+        let probe = Command::new(kg.join("ssh-keygen.exe"))
+            .arg("-?")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .ok()
+            .and_then(|s| s.code());
         let args = [
             "verify-sig",
             "--signers",
@@ -811,6 +824,18 @@ fn verify_sig_windows_verbatim_paths_and_unreadable_files() {
             sig.as_str(),
             file.as_str(),
         ];
+        if !matches!(probe, Some(0 | 1 | 255 | -1)) {
+            let (code, out, err) = run_cli_with_path_first(&dir, kg, &args);
+            assert_eq!(code, 2, "{}: {out}{err}", kg.display());
+            assert!(
+                err.contains("did not run to a verdict"),
+                "{}: {err}",
+                kg.display()
+            );
+            assert!(!out.contains("not trusted"), "{}: {out}", kg.display());
+            continue;
+        }
+        ran_usable += 1;
         let (code, out, err) = run_cli_with_path_first(&dir, kg, &args);
         assert_eq!(code, 0, "{}: {out}{err}", kg.display());
         assert!(out.starts_with("OK  "), "{}: {out}", kg.display());
@@ -841,6 +866,35 @@ fn verify_sig_windows_verbatim_paths_and_unreadable_files() {
             kg.display()
         );
         assert!(!out.contains("not trusted"), "{}: {out}", kg.display());
+
+        // Held open with no sharing: ssh-keygen cannot open allowed_signers
+        // (both with and without --principal).
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("allowed_signers"))
+            .unwrap();
+        for extra in [&[][..], &["--principal", "rev"][..]] {
+            let mut cmd = vec![
+                "verify-sig",
+                "--signers",
+                "allowed_signers",
+                "--sig",
+                "f.txt.sig",
+            ];
+            cmd.extend_from_slice(extra);
+            cmd.push("f.txt");
+            let (code, out, err) = run_cli_with_path_first(&dir, kg, &cmd);
+            assert_eq!(code, 2, "{}: {out}{err}", kg.display());
+            assert!(
+                err.contains("could not read allowed_signers"),
+                "{}: {err}",
+                kg.display()
+            );
+            assert!(!out.contains("not trusted"), "{}: {out}", kg.display());
+        }
+        drop(lock);
     }
+    assert!(ran_usable >= 1, "no usable ssh-keygen ran in {dirs:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

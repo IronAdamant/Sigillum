@@ -283,8 +283,11 @@ Checking one (`sigillum verify --manifest FILE [--root DIR]`):
 Files that are not listed are not checked: a manifest says what it covers,
 not that nothing else exists. With `--strict` (`strict: true`) every regular
 file under the root (skipping `.git`) must be listed, and each one that is
-not is reported `UNLISTED  <path>` (exit 1); the manifest file itself, when
-it lies under the root, is not counted, since it cannot list its own stamp.
+not is reported `UNLISTED  <path>` (exit 1). On the CLI (`verify --manifest FILE --strict`),
+the manifest file itself, when it lies under the root, is not counted, since
+it cannot list its own stamp. In MCP (`sigillum_verify_manifest`), only the
+manifest text is passed (not its path), so if a manifest file also sits under
+`root`, `strict: true` reports it as `unlisted`.
 
 **sha256sum files.** The checker also reads the lines `sha256sum` writes,
 so a `SHA256SUMS` file that came with a delivery checks as it is:

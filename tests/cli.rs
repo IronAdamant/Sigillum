@@ -192,6 +192,10 @@ fn compare_two_files_or_two_ranges() {
         out.starts_with(r#"{"same":true,"scheme":"sha256","#),
         "{out}"
     );
+    // `-` reads stdin without needing `--`.
+    let (code, out, err) = run(&["compare", "-", b], b"moved one\nmoved too\n");
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.starts_with("SAME  -  "), "{out}");
     let (code, _, err) = run(&["compare", a], b"");
     assert_eq!(code, 2);
     assert!(err.contains("two files"), "{err}");

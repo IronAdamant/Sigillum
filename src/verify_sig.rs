@@ -212,13 +212,22 @@ fn concise_error(stderr: &[u8], stdout: &[u8], fallback: &str) -> String {
 /// `System32\OpenSSH` can open both. Other paths are passed unchanged.
 pub fn for_ssh_keygen(p: &Path) -> PathBuf {
     if cfg!(windows) {
-        if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-            if let Some(unc) = rest.strip_prefix(r"UNC\") {
-                return PathBuf::from(format!(r"\\{unc}"));
-            }
-            let b = rest.as_bytes();
-            if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
-                return PathBuf::from(rest);
+        if let Some(s) = p.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
+                if rest.len() >= 4
+                    && rest[..3].eq_ignore_ascii_case("UNC")
+                    && matches!(rest.as_bytes()[3], b'\\' | b'/')
+                {
+                    return PathBuf::from(format!(r"\\{}", rest[4..].replace('/', r"\")));
+                }
+                let b = rest.as_bytes();
+                if b.len() >= 3
+                    && b[0].is_ascii_alphabetic()
+                    && b[1] == b':'
+                    && matches!(b[2], b'\\' | b'/')
+                {
+                    return PathBuf::from(rest);
+                }
             }
         }
     }
@@ -480,12 +489,19 @@ mod tests {
     #[test]
     fn verbatim_paths_are_passed_in_plain_form() {
         let plain = for_ssh_keygen(Path::new(r"\\?\C:\a\b.sig"));
+        let slash = for_ssh_keygen(Path::new("//?/C:/a/b.sig"));
         let unc = for_ssh_keygen(Path::new(r"\\?\UNC\srv\share\b.sig"));
+        let unc_lower = for_ssh_keygen(Path::new(r"\\?\unc\srv\share\b.sig"));
+        let unc_slash = for_ssh_keygen(Path::new("//?/unc/srv/share/b.sig"));
         if cfg!(windows) {
             assert_eq!(plain, Path::new(r"C:\a\b.sig"));
+            assert_eq!(slash, Path::new("C:/a/b.sig"));
             assert_eq!(unc, Path::new(r"\\srv\share\b.sig"));
+            assert_eq!(unc_lower, Path::new(r"\\srv\share\b.sig"));
+            assert_eq!(unc_slash, Path::new(r"\\srv\share\b.sig"));
         } else {
             assert_eq!(plain, Path::new(r"\\?\C:\a\b.sig"));
+            assert_eq!(slash, Path::new("//?/C:/a/b.sig"));
         }
         assert_eq!(for_ssh_keygen(Path::new("a/b.sig")), Path::new("a/b.sig"));
     }

@@ -44,7 +44,7 @@ pub fn run_verify_manifest(args: &Value) -> Result<Value, String> {
     let root_arg = args.get("root").and_then(Value::as_str).unwrap_or(".");
     let (_, root) = manifest::contained_dir(Path::new("."), root_arg)?;
     let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
-    let lines = manifest::parse(text.as_bytes(), MAX_FILES)?;
+    let lines = manifest::parse_under(text.as_bytes(), MAX_FILES, &root)?;
     let stamp = manifest::stamp_of(text.as_bytes())?;
     let mut ok = 0u64;
     let mut failures = Vec::new();

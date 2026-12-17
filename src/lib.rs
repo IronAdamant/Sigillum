@@ -12,6 +12,7 @@ pub mod compare;
 pub mod embed;
 pub mod json;
 pub mod manifest;
+mod manifest_path;
 pub mod manifest_tools;
 pub mod mcp;
 pub mod ready;

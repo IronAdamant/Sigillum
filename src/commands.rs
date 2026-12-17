@@ -61,7 +61,7 @@ pub fn manifest(rest: &[String]) -> Result<i32, String> {
                 let from = it.next().ok_or("--files-from needs FILE or -")?;
                 inputs.extend(manifest::split_list(&read_input(from)?)?);
             }
-            f if flags && f.starts_with('-') => return Err(unknown(f)),
+            f if flags && f != "-" && f.starts_with('-') => return Err(unknown(f)),
             _ => inputs.push(a.clone()),
         }
     }
@@ -100,7 +100,7 @@ pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
     if !root.is_dir() {
         return Err(format!("--root {}: not a directory", root.display()));
     }
-    let lines = manifest::parse(&read_input(file)?, usize::MAX)?;
+    let lines = manifest::parse_under(&read_input(file)?, usize::MAX, root)?;
     let (mut failed, mut errored) = (false, false);
     for line in &lines {
         match manifest::check(root, line) {
@@ -304,7 +304,7 @@ pub fn compare(rest: &[String]) -> Result<i32, String> {
                 let r = it.next().ok_or("--lines-b needs N-M")?;
                 lines_b = Some(compare::Lines::parse(r)?);
             }
-            f if flags && f.starts_with('-') => return Err(unknown(f)),
+            f if flags && f != "-" && f.starts_with('-') => return Err(unknown(f)),
             _ => files.push(a.as_str()),
         }
     }

@@ -176,8 +176,12 @@ pub fn compare(a: &Side<'_>, b: &Side<'_>, raw: bool) -> Result<Outcome, String>
         let (x, y) = (al.get(i).copied(), bl.get(i).copied());
         let column = match (x, y) {
             (Some(x), Some(y)) => {
-                let byte = x.iter().zip(y).take_while(|(p, q)| p == q).count();
-                String::from_utf8_lossy(&x[..byte]).chars().count() + 1
+                let (sx, sy) = (String::from_utf8_lossy(x), String::from_utf8_lossy(y));
+                sx.chars()
+                    .zip(sy.chars())
+                    .take_while(|(p, q)| p == q)
+                    .count()
+                    + 1
             }
             _ => 1,
         };
@@ -289,6 +293,21 @@ mod tests {
         assert_eq!((d.a_line, d.b_line, d.column), (Some(3), Some(1), 8));
         assert_eq!(d.a_text.as_deref(), Some("keep this"));
         assert_eq!(d.b_text.as_deref(), Some("keep thus"));
+        // Multi-byte UTF-8: column counts characters, not bytes.
+        let o = compare(
+            &side("a", "é\n".as_bytes(), None),
+            &side("b", "è\n".as_bytes(), None),
+            false,
+        )
+        .unwrap();
+        assert_eq!(o.first_difference.unwrap().column, 1);
+        let o = compare(
+            &side("a", "a😀b\n".as_bytes(), None),
+            &side("b", "a😁b\n".as_bytes(), None),
+            false,
+        )
+        .unwrap();
+        assert_eq!(o.first_difference.unwrap().column, 2);
         // One side ends first.
         let o = compare(&side("a", b"p\nq\n", None), &side("b", b"p\n", None), false).unwrap();
         let d = o.first_difference.unwrap();

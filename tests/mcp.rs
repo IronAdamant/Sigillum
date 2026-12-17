@@ -645,6 +645,15 @@ fn verify_manifest_takes_sha256sums_text() {
     assert!(!err, "{text}");
     assert!(text.contains(r#""all_match":true"#), "{text}");
     assert!(text.contains(r#""checked":2"#), "{text}");
+    // A bad path inside a manifest line names the root folder.
+    let bad_manifest = format!("{}  /etc/passwd\n", hex(b"hello\r\n"));
+    let args = Value::obj(vec![("manifest", Value::str(bad_manifest.as_str()))]).to_json();
+    let (err, text) = call_in(&dir, "sigillum_verify_manifest", &args);
+    assert!(err, "{text}");
+    assert!(
+        text.contains("pass a path relative to the root ") && text.contains("sums"),
+        "{text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
