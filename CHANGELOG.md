@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-18)
 
 - MCP path containment on Windows: a path segment holding `:` (a drive such
   as `x/D:/...`, which replaced the whole path when joined, or an alternate
