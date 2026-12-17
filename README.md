@@ -44,7 +44,7 @@ Sigillum (`v0.4.0`) canonicalises content, computes SHA-256 stamps, builds and v
 - **Detached OpenSSH signature verification (`verify-sig` / `sigillum_verify_sig`):** Delegates to OS `ssh-keygen -Y find-principals` and `ssh-keygen -Y verify` with zero Rust crypto crates. Defaults to `sha256-c1` canonical bytes (`--raw` for exact bytes). Fails closed on missing `ssh-keygen`, untrusted signers, wrong namespace or principal, tampered files or signatures, symlinks, and `..` traversal.
 - **MCP path containment & raw streaming:** `sigillum_hash`, `sigillum_verify`, `sigillum_verify_sig`, and `sigillum_verify_manifest` (`root`) confine paths to the server's working folder (`manifest::normalise` + `no_links`), rejecting absolute paths, `..` segments, and symlinks. Raw `sha256:` file reads stream via `stream::raw_file`.
 - **Strict manifest verification (`--strict` / `strict: true`):** Walks `--root` (skipping `.git`, refusing symlinks) and fails closed (`UNLISTED`, exit code `1`, or `status: "unlisted"` in MCP) whenever unlisted regular files exist.
-- **Frozen core preserved:** `src/sigillum_core.rs` is byte-identical across `0.2.0`, `0.3.0`, and `0.4.0` (`conformance/core-stamps.txt`).
+- **Embedded Velum core (`src/velum/`):** `src/velum/crypto.rs` and `src/velum/stamp.rs` are embedded verbatim from Velum and pinned in `tests/velum_copy.rs`, preserving the frozen `sha256-c1` and `sha256` schemes against `conformance/vectors.json`.
 
 ### CLI Quickstart
 
@@ -130,7 +130,7 @@ Exit `0` same, `1` different, `2` error (`--json` for the structured answer).
 
 ```sh
 sigillum ready --json                  # Mem-Harness readiness check (always ready)
-sigillum embed-check src/sigillum_core.rs  # Check embedded copy against released core stamps
+sigillum embed-check path/to/sigillum_core.rs  # Check a legacy embedded copy against released core stamps
 sigillum canon plan.md                 # Print exact c1 canonical bytes to stdout
 ```
 
@@ -176,14 +176,14 @@ agy mcp add sigillum -- sigillum-mcp
 
 ### Embedding & Conformance
 
-- **Zero-dep embedding:** Std-only Rust crates copy `src/sigillum_core.rs` verbatim and verify its stamp against `conformance/core-stamps.txt` (see [docs/EMBEDDING.md](docs/EMBEDDING.md)). `sigillum embed-check src/sigillum_core.rs` reports `current (0.4.0)`, an older release, or an unrecognised copy.
+- **Zero-dep embedding:** Sigillum and sibling std-only crates embed Velum's `crypto.rs` + `stamp.rs` subset verbatim under `src/velum/` and pin its hashes in `tests/velum_copy.rs` (see [docs/EMBEDDING.md](docs/EMBEDDING.md)). `sigillum embed-check FILE` checks historical `sigillum_core.rs` copies against `conformance/core-stamps.txt`.
 - **Independent test vectors:** `conformance/vectors.json` holds the frozen canonical/stamp and manifest vectors, written by `conformance/generate.py` (an independent Python implementation using `hashlib`). Any implementation passing all vectors matches Sigillum.
 
 ### Inside IronAdamant / Mem-Harness
 
 Standalone, Sigillum is stateless. Inside the IronAdamant suite (Mem-Harness), Sigillum is the integrity primitive:
 
-- **Libellus** stamps each private/working note with `sigillum_core.rs`.
+- **Libellus** stamps each private/working note with the shared Velum `crypto.rs` + `stamp.rs` subset.
 - **Relatum** carries note IDs and expected stamps on handoff, and uses `verify-sig` for immutable-note unlock verification.
 - **CoordinationHub** owns the ID-to-current-stamp seal registry and write gate.
 - **Mem-Harness** runs `sigillum ready --json` on startup and exposes Sigillum for hashing, manifests, and detached signature checks. See [docs/WIRING.md](docs/WIRING.md).

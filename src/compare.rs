@@ -175,14 +175,16 @@ pub fn compare(a: &Side<'_>, b: &Side<'_>, raw: bool) -> Result<Outcome, String>
             .unwrap_or(0);
         let (x, y) = (al.get(i).copied(), bl.get(i).copied());
         let column = match (x, y) {
-            (Some(x), Some(y)) => {
-                let (sx, sy) = (String::from_utf8_lossy(x), String::from_utf8_lossy(y));
-                sx.chars()
-                    .zip(sy.chars())
-                    .take_while(|(p, q)| p == q)
-                    .count()
-                    + 1
-            }
+            (Some(x), Some(y)) => match (std::str::from_utf8(x), std::str::from_utf8(y)) {
+                (Ok(sx), Ok(sy)) => {
+                    sx.chars()
+                        .zip(sy.chars())
+                        .take_while(|(p, q)| p == q)
+                        .count()
+                        + 1
+                }
+                _ => x.iter().zip(y).take_while(|(p, q)| p == q).count() + 1,
+            },
             _ => 1,
         };
         Difference {
@@ -305,6 +307,14 @@ mod tests {
             &side("a", "a😀b\n".as_bytes(), None),
             &side("b", "a😁b\n".as_bytes(), None),
             false,
+        )
+        .unwrap();
+        assert_eq!(o.first_difference.unwrap().column, 2);
+        // Raw binary invalid UTF-8: column is 1-based byte offset within line.
+        let o = compare(
+            &side("a", b"a\x80b\n", None),
+            &side("b", b"a\x81b\n", None),
+            true,
         )
         .unwrap();
         assert_eq!(o.first_difference.unwrap().column, 2);

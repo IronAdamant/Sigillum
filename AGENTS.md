@@ -8,28 +8,28 @@ Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-
 
 - **Single-owner boundary:** Sigillum owns canonical form `c1`, raw `sha256` hashing, manifest format 1, and detached OpenSSH verification (`verify-sig`).
 - **What Sigillum does NOT own:** ID-to-stamp registries, file locks, plan state, or note storage. Those belong to CoordinationHub, Relatum, and Libellus. Sigillum never writes state files or creates stores.
-- **Authority documents:** `SPEC.md` is the normative authority for canonical forms, stamps, and manifest format 1. `docs/WIRING.md` covers Mem-Harness wiring. `docs/EMBEDDING.md` covers copying `src/sigillum_core.rs` into sibling std-only crates.
+- **Authority documents:** `SPEC.md` is the normative authority for canonical forms, stamps, and manifest format 1. `docs/WIRING.md` covers Mem-Harness wiring. `docs/EMBEDDING.md` covers embedding the Velum `crypto.rs` + `stamp.rs` subset (`src/velum/`) and checking historical `sigillum_core.rs` copies.
 
 ## Architecture & Module Map
 
-- `src/sigillum_core.rs` - **Frozen, self-contained core** (std-only, zero `crate::` imports): SHA-256, `Scheme` (`C1`, `Raw`), `Stamp`, `CanonError`, `Verdict`, `canonicalise`, `hash`, `verify`. Copied verbatim into Relatum, Libellus, and CoordinationHub.
-- `src/lib.rs` - Public library entry; re-exports `sigillum_core` and exposes crate modules.
+- `src/velum/` (`mod.rs`, `crypto.rs`, `stamp.rs`) - **Embedded Velum hashing & stamping subset** (std-only, zero `crate::` imports): SHA-256, `Scheme` (`C1`, `Raw`), `Stamp`, `CanonError`, `Verdict`, `canonicalise`, `hash`, `verify`. Copied verbatim from Velum and shared with Relatum, Libellus, Adsertio, and CoordinationHub.
+- `src/lib.rs` - Public library entry; re-exports `velum::stamp::*` and exposes crate modules.
 - `src/main.rs` - `sigillum` CLI binary entrypoint.
 - `src/bin/sigillum_mcp.rs` - `sigillum-mcp` stdio MCP server binary entrypoint.
 - `src/cli.rs` - CLI dispatch (`hash`, `verify`, `verify-sig`, `manifest`, `embed-check`, `ready`, `canon`, `mcp`, `help`, `--version`) and exit code mapping (`0`/`1`/`2`).
 - `src/commands.rs` - CLI implementations for `manifest`, `verify --manifest`, `verify-sig`, `embed-check`, `ready`.
-- `src/manifest.rs` - Manifest format 1 (`<stamp>  <path>`), path normalisation (`normalise`), working-folder containment (`contained_file`, `contained_dir`), symlink refusal (`no_links`), directory walk (skipping `.git`), and `--strict` unlisted-file detection (`unlisted`).
+- `src/manifest.rs` & `src/manifest_path.rs` - Manifest format 1 (`<stamp>  <path>`), `sha256sum` parsing, path normalisation (`normalise`), working-folder containment (`contained_file`, `contained_dir`), symlink refusal (`no_links`), directory walk (skipping `.git`), and `--strict` unlisted-file detection (`unlisted`).
 - `src/manifest_tools.rs` - MCP handlers for `sigillum_manifest` and `sigillum_verify_manifest` (`MAX_PATHS = 1000`, `MAX_FILES = 10_000`).
 - `src/verify_sig.rs` - Detached OpenSSH signature verification via OS `ssh-keygen -Y find-principals` and `ssh-keygen -Y verify`; CLI file checks (`check_cli_file`), namespace/principal validation, `Outcome` JSON serialisation.
 - `src/stream.rs` - Streaming SHA-256 for raw `sha256:` files (`raw_file`, `raw_stamp`) so large files run in constant memory (~2 MB).
-- `src/embed.rs` - `embed-check` implementation; embeds `conformance/core-stamps.txt` and `src/sigillum_core.rs` via `include_str!`.
+- `src/embed.rs` - `embed-check` implementation; embeds `conformance/core-stamps.txt` via `include_str!` to classify historical `sigillum_core.rs` copies.
 - `src/ready.rs` - `sigillum ready [--json]` Mem-Harness readiness probe (always ready; no store).
 - `src/tools.rs` - Declarative MCP tool table (`TOOLS`), `READ_ONLY` list, schema generation, strict argument validation (`additionalProperties: false`), batching (`MAX_ITEMS = 1000`), and handlers.
 - `src/mcp.rs` - Newline-delimited JSON-RPC 2.0 stdio server (`MAX_LINE = 4 MiB`, hostile-input resilient, panic-catching via `catch_unwind`).
 - `src/json.rs` - Bounded zero-dep JSON parser/emitter (shared design with Libellus).
 - `conformance/vectors.json` & `conformance/generate.py` - Append-only conformance vectors written by independent Python (`hashlib`).
-- `conformance/core-stamps.txt` - Append-only release stamps for `src/sigillum_core.rs`.
-- `tests/` - Integration tests: `cli.rs`, `core_file.rs`, `manifest.rs`, `mcp.rs`, `vectors.rs`, `verify_sig.rs`, `zero_deps.rs`.
+- `conformance/core-stamps.txt` - Append-only historical release stamps for `sigillum_core.rs`.
+- `tests/` - Integration tests: `cli.rs`, `manifest.rs`, `mcp.rs`, `vectors.rs`, `velum_copy.rs`, `verify_sig.rs`, `zero_deps.rs`.
 - `npm/` & `server.json` - npm wrapper/platform packages and MCP Registry metadata.
 
 ## Hard Invariants
@@ -38,8 +38,8 @@ Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-
 2. **Rust-only runtime:** Do not add shell/Python/Node helper scripts for runtime features. (`conformance/generate.py` is the only Python file and exists strictly as an independent reference vector generator.)
 3. **Frozen schemes & frozen core:**
    - `sha256-c1` and `sha256` are frozen forever. Any new normalisation requires a new scheme (e.g., `sha256-c2`) beside the old ones.
-   - `src/sigillum_core.rs` is byte-identical across `0.2.0`, `0.3.0`, and `0.4.0` (`sha256-c1:6272dfaa3e99e86ff26100b0ac080a03f8abf335b7dd28f4f4af8704434f641e`). Any deliberate edit to `src/sigillum_core.rs` MUST append a release line to `conformance/core-stamps.txt` (enforced by `tests/core_file.rs`) and triggers downstream sync across Relatum, Libellus, and CoordinationHub.
-4. **Stateless & read-side non-creation (#153):** Sigillum never creates directories, lockfiles, or store files on read or check operations. All 6 MCP tools are read-only (`readOnlyHint: true`).
+   - `src/velum/crypto.rs` and `src/velum/stamp.rs` are copied verbatim from Velum and pinned in `tests/velum_copy.rs` (verified by `velum embed-check src/velum`); never hand-edit copied files.
+4. **Stateless & read-side non-creation (#153):** Sigillum never creates directories, lockfiles, or store files on read or check operations. All 7 MCP tools are read-only (`readOnlyHint: true`).
 5. **Fail-closed semantics:**
    - Invalid UTF-8 under `c1` is an error (never lossy).
    - Unknown scheme is an error (never a mismatch).

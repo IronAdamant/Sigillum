@@ -187,6 +187,12 @@ fn compare_two_files_or_two_ranges() {
     let (code, out, err) = run(&["compare", "-", b], b"moved one\nmoved too\n");
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.starts_with("SAME  -  "), "{out}");
+    // Reading stdin twice is an error, with or without `--`.
+    for args in [&["compare", "-", "-"][..], &["compare", "--", "-", "-"][..]] {
+        let (code, _, err) = run(args, b"x\n");
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains("stdin (-) can be read only once"), "{err}");
+    }
     let (code, _, err) = run(&["compare", a], b"");
     assert_eq!(code, 2);
     assert!(err.contains("two files"), "{err}");

@@ -3,8 +3,9 @@
 Version 1. Frozen from release 0.1.0: the schemes `sha256-c1` and `sha256`
 defined here never change. A different rule is a new scheme (section 5).
 
-This file is the authority. `src/sigillum_core.rs` implements sections 2 to
-4; `src/manifest.rs` implements section 9.
+This file is the authority. `src/velum/crypto.rs` and `src/velum/stamp.rs`
+(embedded verbatim from Velum) implement sections 2 to 4; `src/manifest.rs`
+implements section 9.
 `conformance/vectors.json` checks it; `conformance/generate.py` is a second,
 independent implementation that writes those vectors. Another implementation
 matches Sigillum when it passes every case in that file.

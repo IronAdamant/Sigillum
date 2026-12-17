@@ -311,6 +311,9 @@ pub fn compare(rest: &[String]) -> Result<i32, String> {
     let [a, b] = files.as_slice() else {
         return Err("compare takes two files: FILE_A FILE_B".into());
     };
+    if *a == "-" && *b == "-" {
+        return Err("stdin (-) can be read only once".into());
+    }
     let (a_bytes, b_bytes) = (read_input(a)?, read_input(b)?);
     let side = |label, bytes, lines| compare::Side {
         label,
