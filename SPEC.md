@@ -162,6 +162,9 @@ sigillum verify --manifest FILE [--root DIR] [--strict]
                                       "OK", "MISMATCH" or "MISSING" per file
                                       (and "UNLISTED" with --strict); FILE may
                                       also be a sha256sum file (section 9)
+sigillum compare [--raw] [--lines-a N-M] [--lines-b N-M] [--json] FILE_A FILE_B
+                                      "SAME" with stamp or "DIFFERENT" with the
+                                      first line and column where they part
 sigillum embed-check [--json] FILE    is FILE the latest released core copy
 sigillum ready [--json]               readiness line (always ready)
 sigillum mcp                          the MCP server
@@ -185,6 +188,7 @@ memory stays small however large the file. c1 reads the whole file.
 | `sigillum_manifest` | `paths` (1 to 1000); `raw` | `{"manifest","stamp","files"}` |
 | `sigillum_verify_manifest` | `manifest` (the text, format 1 or sha256sum); `root`; `strict` | `{"stamp","all_match","checked","ok","failures"}` |
 | `sigillum_verify_sig` | `path`, `sig`, `signers`; `namespace`; `principal`; `raw` | `{"valid","path","sig","signers","namespace","principal","scheme","stamp","backend","error"}` |
+| `sigillum_compare` | `a`, `b`; `a_lines`; `b_lines`; `raw` | `{"same","scheme","a","b","first_difference"?}` |
 
 `scheme` takes `c1` (the default) or `raw`, or the full names. `sigillum_hash`
 and `sigillum_verify` also take `items`, a list of argument objects (1 to
@@ -195,9 +199,9 @@ read relative to the server's working folder, and a `path` result includes
 it. The manifest tools read relative to the same folder (or `root`), stamp
 or check at most 10000 files, and list in `failures` only the files that are
 not ok (`status` `mismatch` with `actual`, `missing`, `unlisted` with
-`strict`, or `error`). All six tools are read-only.
+`strict`, or `error`). All seven tools are read-only.
 
-No path an MCP tool is given (`path`, `paths`, `root`, `sig`, `signers`, or
+No path an MCP tool is given (`path`, `paths`, `root`, `sig`, `signers`, `a`, `b`, or
 a path on a manifest line) reaches outside the working folder: an absolute
 path, a `..` segment, a symbolic link on the way, or a control character is
 refused, and on Windows so is a segment that Windows would not read as a

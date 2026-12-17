@@ -64,7 +64,7 @@ Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-
   - On Windows, `verify_sig::for_ssh_keygen` passes `\\?\C:\...` paths in plain form (Git for Windows' `ssh-keygen` cannot open the long form).
 
 ### 2. MCP Path Containment & Raw Streaming
-- `sigillum_hash` (`path`), `sigillum_verify` (`path`), `sigillum_verify_sig` (`path`, `sig`, `signers`), `sigillum_manifest` (`paths`) and `sigillum_verify_manifest` (`root`, manifest lines) enforce `manifest::contained_file` / `manifest::contained_dir` / `manifest::normalise_under` (refusing absolute paths, `..`, symlinks along any path segment, and on Windows drive segments, alternate data streams, names ending in `.` or a space, and bare device names). Tested with the reported call in `tests/mcp.rs` `mcp_windows_paths_never_leave_the_working_folder`.
+- `sigillum_hash` (`path`), `sigillum_verify` (`path`), `sigillum_verify_sig` (`path`, `sig`, `signers`), `sigillum_manifest` (`paths`), `sigillum_verify_manifest` (`root`, manifest lines) and `sigillum_compare` (`a`, `b`) enforce `manifest::contained_file` / `manifest::contained_dir` / `manifest::normalise_under` (refusing absolute paths, `..`, symlinks along any path segment, and on Windows drive segments, alternate data streams, names ending in `.` or a space, and bare device names). Tested with the reported call in `tests/mcp.rs` `mcp_windows_paths_never_leave_the_working_folder`.
 - Raw `sha256:` file operations stream via `stream::raw_file` instead of loading entire files into memory.
 
 ### 3. Checking a Delivery (manifests, SHA256SUMS, strict mode)
@@ -72,13 +72,18 @@ Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-
 - **CLI:** `sigillum verify --manifest FILE [--root DIR] [--strict]` prints `UNLISTED  <path>` and exits `1` if extra regular files exist under `--root` (skipping `.git`, refusing symlinks). The manifest FILE itself, when under the root, is not counted.
 - **MCP (`sigillum_verify_manifest`):** accepts `strict: true` (default `false`); returns `{ stamp, all_match, checked, ok, failures }`, where unlisted entries have `{ path, status: "unlisted" }`.
 
-### MCP Tool Inventory (6 Tools, All `readOnlyHint: true`)
+### 4. Comparing Two Files or Ranges (`src/compare.rs`)
+- **CLI:** `sigillum compare [--raw] [--lines-a N-M] [--lines-b N-M] [--json] FILE_A FILE_B`: `SAME` + stamp (exit 0) or `DIFFERENT` + first line of each and column (exit 1). Ranges are `N`, `N-M`, `N-`, 1-based, lines split as `c1` splits them.
+- Default compares the `c1` form of each selection (line endings and trailing spaces ignored); `raw` compares exact bytes. A file that is not UTF-8 under `c1` is an error that names `raw: true`.
+
+### MCP Tool Inventory (7 Tools, All `readOnlyHint: true`)
 1. `sigillum_hash`: `{ content?, path?, scheme?, items? }` -> `{ path?, stamp }` (or `{ results }`)
 2. `sigillum_verify`: `{ content?, path?, expected, scheme?, items? }` -> `{ path?, match, expected, actual }` (or `{ all_match, results }`)
 3. `sigillum_canonicalise`: `{ content }` -> `{ canonical, changed }`
 4. `sigillum_manifest`: `{ paths, raw? }` -> `{ manifest, stamp, files }`
 5. `sigillum_verify_manifest`: `{ manifest, root?, strict? }` -> `{ stamp, all_match, checked, ok, failures }`
 6. `sigillum_verify_sig`: `{ path, sig, signers, namespace?, principal?, raw? }` -> `{ valid, path, sig, signers, namespace, principal?, scheme, stamp, backend, error? }`
+7. `sigillum_compare`: `{ a, b, a_lines?, b_lines?, raw? }` -> `{ same, scheme, a: { path, lines?, stamp }, b: {...}, first_difference?: { a_line, b_line, column, a_text, b_text } }`
 
 ## Build, Lint & Test Commands
 

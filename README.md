@@ -115,6 +115,17 @@ $ ssh-keygen -Y sign -f ~/.ssh/id_ed25519 -n sigillum policy.yaml    # writes po
 
 The `allowed_signers` file holds one `<principal> <key type> <public key>` line per trusted signer. A file `ssh-keygen` cannot open is an error (`could not read <file>`, exit 2), never a verdict on the signature. On Windows a `\\?\C:\...` path is passed to `ssh-keygen` in its plain form, because the `ssh-keygen` that ships with Git for Windows cannot open the long form.
 
+#### Comparing Two Files (`compare`)
+
+"Was this section moved byte for byte?" is one call. `compare` stamps two files, or a range of lines in each (`--lines-a N-M`, `--lines-b N`, `N-` runs to the end), and says `SAME` with the stamp, or `DIFFERENT` with the first line in each file and the column where they part. Under `c1` (the default) line endings and trailing spaces do not count; `--raw` compares the exact bytes.
+
+```sh
+$ sigillum compare --lines-a 40-95 --lines-b 1- old.md part.md
+SAME  old.md:40-95  part.md:1-  sha256-c1:...
+```
+
+Exit `0` same, `1` different, `2` error (`--json` for the structured answer).
+
 #### Readiness & Embed Verification
 
 ```sh
@@ -127,7 +138,7 @@ A stamp proves content has not changed since it was stamped. It does not prove w
 
 ### MCP Server (`sigillum-mcp`)
 
-Run `sigillum-mcp` (or `sigillum mcp`). All 6 tools are read-only (`readOnlyHint: true`):
+Run `sigillum-mcp` (or `sigillum mcp`). All 7 tools are read-only (`readOnlyHint: true`):
 
 | Tool | Purpose | Key Parameters |
 | --- | --- | --- |
@@ -137,6 +148,7 @@ Run `sigillum-mcp` (or `sigillum mcp`). All 6 tools are read-only (`readOnlyHint
 | `sigillum_manifest` | Stamp files/directories into sorted manifest text + manifest stamp | `paths` (1..1000), `raw` |
 | `sigillum_verify_manifest` | A delivery arrives: check every file its manifest or `SHA256SUMS` text lists, under `root` | `manifest`, `root`, `strict` |
 | `sigillum_verify_sig` | Verify detached OpenSSH signature via `ssh-keygen -Y` | `path`, `sig`, `signers`, `namespace`, `principal`, `raw` |
+| `sigillum_compare` | Were these contents moved byte for byte? Same or not, both stamps, and where they first differ | `a`, `b`, `a_lines`, `b_lines`, `raw` |
 
 Every path an MCP tool is given (and every path on a manifest line it checks) stays inside the server's working folder: absolute paths, `..`, symbolic links, and on Windows drive segments (`x/D:/...`), alternate data streams (`a.txt:s`), names ending in `.` or a space and bare device names (`NUL`) are refused with "pass a path relative to the root <folder>".
 

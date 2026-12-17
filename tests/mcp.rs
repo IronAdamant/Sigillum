@@ -86,6 +86,7 @@ fn initialize_and_list() {
             "sigillum_manifest",
             "sigillum_verify_manifest",
             "sigillum_verify_sig",
+            "sigillum_compare",
         ]
     );
     for t in tools {
@@ -589,6 +590,14 @@ fn mcp_windows_paths_never_leave_the_working_folder() {
                     ("signers", p.clone()),
                 ]),
             ),
+            (
+                "sigillum_compare",
+                Value::obj(vec![("a", p.clone()), ("b", Value::str("docs/a.md"))]),
+            ),
+            (
+                "sigillum_compare",
+                Value::obj(vec![("a", Value::str("docs/a.md")), ("b", p.clone())]),
+            ),
         ];
         for (tool, args) in calls {
             let (err, text) = call_in(&dir, tool, &args.to_json());
@@ -636,5 +645,44 @@ fn verify_manifest_takes_sha256sums_text() {
     assert!(!err, "{text}");
     assert!(text.contains(r#""all_match":true"#), "{text}");
     assert!(text.contains(r#""checked":2"#), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "Were these sections moved byte for byte": one call, two ranges.
+#[test]
+fn compare_tool() {
+    let dir = temp_tree("cmp");
+    std::fs::write(dir.join("old.md"), "# Old\r\n## Part\r\nkeep  \r\nthis\r\n").unwrap();
+    std::fs::write(dir.join("new.md"), "## Part\nkeep\nthis\n# Other\n").unwrap();
+    let args = r#"{"a":"old.md","a_lines":"2-","b":"new.md","b_lines":"1-3"}"#;
+    let (err, text) = call_in(&dir, "sigillum_compare", args);
+    assert!(!err, "{text}");
+    let v = json::parse(&text).unwrap();
+    assert_eq!(v.get("same").and_then(Value::as_bool), Some(true), "{text}");
+    assert!(text.contains(r#""lines":"2-""#), "{text}");
+    let args = r#"{"a":"old.md","a_lines":"2-","b":"new.md","b_lines":"1-3","raw":true}"#;
+    let (err, text) = call_in(&dir, "sigillum_compare", args);
+    assert!(!err, "{text}");
+    assert!(text.contains(r#""same":false"#), "{text}");
+    assert!(
+        text.contains(r#""first_difference":{"a_line":2,"b_line":1,"column":8"#),
+        "{text}"
+    );
+    for (args, want) in [
+        (r#"{"a":"old.md"}"#, "a and b are required"),
+        (
+            r#"{"a":"old.md","b":"new.md","a_lines":"0"}"#,
+            "lines count from 1",
+        ),
+        (
+            r#"{"a":"old.md","b":"new.md","b_lines":"9-"}"#,
+            "the file has 4 lines",
+        ),
+        (r#"{"a":"logo.bin","b":"new.md"}"#, "raw: true"),
+    ] {
+        let (err, text) = call_in(&dir, "sigillum_compare", args);
+        assert!(err, "{args}: {text}");
+        assert!(text.contains(want), "{args}: {text}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

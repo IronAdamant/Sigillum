@@ -33,6 +33,12 @@
   `debug = false` and `strip = "debuginfo"`. A build with
   `CARGO_PROFILE_RELEASE_DEBUG=true` was 10.7 MB (12 debug sections) and is
   now 1.5 MB (none). The AGENTS.md advice to build with debug info is gone.
+- New: "were these contents moved byte for byte?" is one call.
+  `sigillum compare [--raw] [--lines-a N-M] [--lines-b N-M] [--json] A B`
+  and MCP `sigillum_compare {a, b, a_lines?, b_lines?, raw?}` stamp two
+  files, or a range of lines in each, and answer same or not with both
+  stamps and, when they differ, the first line in each file and the column
+  where they part. A field report did this by hand with `cmp`.
 
 ## 0.4.0 (2026-12-13)
 

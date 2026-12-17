@@ -248,6 +248,22 @@ fn unreadable(stderr: &[u8], sig_label: &str, signers_label: &str) -> Option<Str
     ))
 }
 
+/// `ssh-keygen` ends with 0, 1 or 255 (its fatal exit; -1 from the
+/// Windows build). Any other status
+/// (Windows' 0xC0000142 when the program could not start, or a signal)
+/// means it never reached a verdict: an error (exit 2), not "signer not
+/// trusted".
+fn did_not_run(status: std::process::ExitStatus, stderr: &[u8]) -> Option<String> {
+    match status.code() {
+        Some(0 | 1 | 255 | -1) => None,
+        code => Some(format!(
+            "ssh-keygen did not run to a verdict (exit {}{}); check that the ssh-keygen on PATH starts",
+            code.map_or("by signal".to_string(), |c| format!("{c:#x}")),
+            first_line(stderr).map_or(String::new(), |l| format!(": {l}"))
+        )),
+    }
+}
+
 /// Ask `ssh-keygen -Y find-principals` which allowed_signers principal(s)
 /// match the signature key. `Ok(Err(reason))` is a clean verification
 /// mismatch (exit 1); `Err(e)` is an operational error (exit 2).
@@ -266,6 +282,9 @@ fn find_principals(req: &Request<'_>) -> Result<Result<Vec<String>, String>, Str
         .map_err(spawn_err)?;
 
     if !out.status.success() {
+        if let Some(e) = did_not_run(out.status, &out.stderr) {
+            return Err(e);
+        }
         if let Some(e) = unreadable(&out.stderr, req.sig_label, req.signers_label) {
             return Err(e);
         }
@@ -344,6 +363,8 @@ fn verify_one(
     }
     if out.status.success() {
         Ok(Ok(()))
+    } else if let Some(e) = did_not_run(out.status, &out.stderr) {
+        Err(e)
     } else if let Some(e) = unreadable(&out.stderr, req.sig_label, req.signers_label) {
         Err(e)
     } else {
@@ -467,6 +488,39 @@ mod tests {
             assert_eq!(plain, Path::new(r"\\?\C:\a\b.sig"));
         }
         assert_eq!(for_ssh_keygen(Path::new("a/b.sig")), Path::new("a/b.sig"));
+    }
+
+    /// A field run: Git's `ssh-keygen` could not start (0xC0000142, no
+    /// stderr) and the answer was "signer not trusted".
+    #[test]
+    fn an_ssh_keygen_that_did_not_run_is_an_error() {
+        #[cfg(windows)]
+        let status = |code: u32| {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code)
+        };
+        #[cfg(unix)]
+        let status = |code: u32| {
+            use std::os::unix::process::ExitStatusExt;
+            // A wait status: the exit code sits in the second byte (exit(-1)
+            // reads back as 255); a low byte of 9 is death by SIGKILL.
+            std::process::ExitStatus::from_raw(match code {
+                0..=255 => (code << 8) as i32,
+                u32::MAX => 255 << 8,
+                _ => 9,
+            })
+        };
+        for verdict in [1, 255, u32::MAX] {
+            assert_eq!(
+                did_not_run(status(verdict), b"No principal matched.\n"),
+                None
+            );
+        }
+        let e = did_not_run(status(0xC000_0142), b"").unwrap();
+        assert!(e.contains("did not run to a verdict"), "{e}");
+        if cfg!(windows) {
+            assert!(e.contains("0xc0000142"), "{e}");
+        }
     }
 
     #[test]

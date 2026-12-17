@@ -1,10 +1,10 @@
-//! Commands: `ready`, `manifest`, `verify --manifest`, `verify-sig` and
-//! `embed-check`. Exit codes as everywhere: 0 done (or match), 1 mismatch
+//! Commands: `ready`, `manifest`, `verify --manifest`, `verify-sig`,
+//! `compare` and `embed-check`. Exit codes as everywhere: 0 done (or match), 1 mismatch
 //! (or behind), 2 error. Errors come back as `Err` for `cli` to print.
 
 use crate::json::Value;
 use crate::manifest::{self, Status};
-use crate::{embed, ready, verify_sig};
+use crate::{compare, embed, ready, verify_sig};
 use std::io::Read;
 use std::path::Path;
 
@@ -282,4 +282,68 @@ pub fn embed_check(rest: &[String]) -> Result<i32, String> {
         }
     }
     Ok(status.code())
+}
+
+/// `sigillum compare [--raw] [--lines-a N-M] [--lines-b N-M] [--json] FILE_A FILE_B`
+pub fn compare(rest: &[String]) -> Result<i32, String> {
+    let (mut raw, mut json) = (false, false);
+    let (mut lines_a, mut lines_b) = (None, None);
+    let mut files = Vec::new();
+    let mut flags = true;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--" if flags => flags = false,
+            "--raw" if flags => raw = true,
+            "--json" if flags => json = true,
+            "--lines-a" if flags => {
+                let r = it.next().ok_or("--lines-a needs N-M")?;
+                lines_a = Some(compare::Lines::parse(r)?);
+            }
+            "--lines-b" if flags => {
+                let r = it.next().ok_or("--lines-b needs N-M")?;
+                lines_b = Some(compare::Lines::parse(r)?);
+            }
+            f if flags && f.starts_with('-') => return Err(unknown(f)),
+            _ => files.push(a.as_str()),
+        }
+    }
+    let [a, b] = files.as_slice() else {
+        return Err("compare takes two files: FILE_A FILE_B".into());
+    };
+    let (a_bytes, b_bytes) = (read_input(a)?, read_input(b)?);
+    let side = |label, bytes, lines| compare::Side {
+        label,
+        bytes,
+        lines,
+    };
+    let o = compare::compare(
+        &side(a, &a_bytes, lines_a),
+        &side(b, &b_bytes, lines_b),
+        raw,
+    )?;
+    if json {
+        println!("{}", o.to_value(a, b).to_json());
+    } else {
+        let at = |path: &str, lines: Option<compare::Lines>| match lines {
+            Some(l) => format!("{path}:{}", l.show()),
+            None => path.to_string(),
+        };
+        let (sa, sb) = (at(a, o.a_lines), at(b, o.b_lines));
+        match &o.first_difference {
+            None => println!("SAME  {sa}  {sb}  {}", o.a_stamp),
+            Some(d) => {
+                let line = |n: Option<usize>| n.map_or("(ended)".to_string(), |n| n.to_string());
+                println!(
+                    "DIFFERENT  {sa}  {sb}\n  first difference: line {} of a, line {} of b, column {}",
+                    line(d.a_line),
+                    line(d.b_line),
+                    d.column
+                );
+                println!("  a: {}", d.a_text.as_deref().unwrap_or("(no line)"));
+                println!("  b: {}", d.b_text.as_deref().unwrap_or("(no line)"));
+            }
+        }
+    }
+    Ok(if o.same { OK } else { FAIL })
 }

@@ -8,6 +8,7 @@
 
 pub mod cli;
 pub mod commands;
+pub mod compare;
 pub mod embed;
 pub mod json;
 pub mod manifest;

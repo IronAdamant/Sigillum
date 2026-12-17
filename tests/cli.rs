@@ -163,3 +163,37 @@ fn raw_hash_streams_the_same_stamp() {
     assert_eq!(run(&["verify", &want, &f], b"").0, 0);
     assert_eq!(run(&["verify", &want], &body[1..]).0, 1);
 }
+
+#[test]
+fn compare_two_files_or_two_ranges() {
+    let dir = std::env::temp_dir().join(format!("sigillum-cli-cmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    std::fs::write(&a, "intro\r\nmoved one\r\nmoved two\r\n").unwrap();
+    std::fs::write(&b, "moved one\nmoved too\n").unwrap();
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+    let (code, out, err) = run(&["compare", "--lines-a", "2", "--lines-b", "1", a, b], b"");
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.starts_with("SAME  ") && out.contains(":2  ") && out.contains("sha256-c1:"),
+        "{out}"
+    );
+    let (code, out, _) = run(&["compare", "--lines-a", "2-", a, b], b"");
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("first difference: line 3 of a, line 2 of b, column 8"),
+        "{out}"
+    );
+    assert!(out.contains("  a: moved two\n  b: moved too\n"), "{out}");
+    let (code, out, _) = run(&["compare", "--json", "--raw", a, a], b"");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with(r#"{"same":true,"scheme":"sha256","#),
+        "{out}"
+    );
+    let (code, _, err) = run(&["compare", a], b"");
+    assert_eq!(code, 2);
+    assert!(err.contains("two files"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

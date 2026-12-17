@@ -25,6 +25,10 @@ Usage:
                                         sign with: sigillum canon FILE |
                                         ssh-keygen -Y sign -f KEY -n sigillum > FILE.sig
                                         (--raw: ssh-keygen -Y sign -f KEY -n sigillum FILE)
+  sigillum compare [--raw] [--lines-a N-M] [--lines-b N-M] [--json] FILE_A FILE_B
+                                        were these contents moved byte for byte?
+                                        SAME with the stamp, or DIFFERENT and the
+                                        first line and column where they part
   sigillum embed-check [--json] FILE    is FILE the latest released sigillum_core.rs?
   sigillum ready [--json]               readiness line for Mem-Harness
   sigillum mcp                          run the stdio MCP server (same as sigillum-mcp)
@@ -56,6 +60,7 @@ pub fn main(args: Vec<String>) -> i32 {
         "verify" if rest.iter().any(|a| a == "--manifest") => commands::verify_manifest(rest),
         "verify" => cmd_verify(rest),
         "verify-sig" => commands::verify_sig(rest),
+        "compare" => commands::compare(rest),
         "manifest" => commands::manifest(rest),
         "embed-check" => commands::embed_check(rest),
         "ready" => commands::ready(rest),

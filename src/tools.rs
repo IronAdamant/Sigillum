@@ -4,7 +4,7 @@
 use crate::json::Value;
 use crate::manifest;
 use crate::manifest_tools::{run_manifest, run_verify_manifest};
-use crate::{canonicalise, hash, stream, verify_sig, Scheme, Stamp};
+use crate::{canonicalise, compare, hash, stream, verify_sig, Scheme, Stamp};
 use std::path::Path;
 
 /// Most items one batched call may carry.
@@ -106,6 +106,32 @@ const SIG_RAW: Param = Param {
     description: "true: verify signature over exact raw bytes (sha256:). Default false: sha256-c1 canonical text.",
 };
 
+const CMP_A: Param = Param {
+    name: "a",
+    kind: "string",
+    description: "The first file, relative to the working folder (no absolute paths, drive letters, `..` or symlinks).",
+};
+const CMP_B: Param = Param {
+    name: "b",
+    kind: "string",
+    description: "The second file, relative to the working folder (same rules as a).",
+};
+const CMP_A_LINES: Param = Param {
+    name: "a_lines",
+    kind: "string",
+    description: "Optional range of a's lines to compare: \"N\", \"N-M\" or \"N-\" (to the end), counting from 1. Default: the whole file.",
+};
+const CMP_B_LINES: Param = Param {
+    name: "b_lines",
+    kind: "string",
+    description: "Optional range of b's lines, as a_lines.",
+};
+const CMP_RAW: Param = Param {
+    name: "raw",
+    kind: "boolean",
+    description: "true: compare exact bytes, line endings included (sha256:). Default false: compare the c1 text (sha256-c1:), so CRLF/LF and trailing spaces do not count.",
+};
+
 pub static TOOLS: &[Tool] = &[
     Tool {
         name: "sigillum_hash",
@@ -143,6 +169,12 @@ pub static TOOLS: &[Tool] = &[
         params: &[SIG_PATH, SIG, SIGNERS, NAMESPACE, PRINCIPAL, SIG_RAW],
         run: run_verify_sig,
     },
+    Tool {
+        name: "sigillum_compare",
+        description: "Were these contents moved byte for byte? Compare two files, or a range of lines in each, by stamp. same true: identical (both stamps given). same false: first_difference gives the line in each file and the column where they part, with both lines.",
+        params: &[CMP_A, CMP_B, CMP_A_LINES, CMP_B_LINES, CMP_RAW],
+        run: run_compare,
+    },
 ];
 
 pub const READ_ONLY: &[&str] = &[
@@ -152,6 +184,7 @@ pub const READ_ONLY: &[&str] = &[
     "sigillum_manifest",
     "sigillum_verify_manifest",
     "sigillum_verify_sig",
+    "sigillum_compare",
 ];
 
 impl Tool {
@@ -414,4 +447,31 @@ fn run_canonicalise(args: &Value) -> Result<Value, String> {
         ("canonical", Value::String(text)),
         ("changed", Value::Bool(changed)),
     ]))
+}
+
+fn run_compare(args: &Value) -> Result<Value, String> {
+    let arg = |name: &str| args.get(name).and_then(Value::as_str);
+    let (Some(a), Some(b)) = (arg("a"), arg("b")) else {
+        return Err("a and b are required: the two files to compare".into());
+    };
+    let lines = |name: &str| arg(name).map(compare::Lines::parse).transpose();
+    let (a_lines, b_lines) = (lines("a_lines")?, lines("b_lines")?);
+    let raw = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
+    let cwd = Path::new(".");
+    let (a_rel, a_full) = manifest::contained_file(cwd, a)?;
+    let (b_rel, b_full) = manifest::contained_file(cwd, b)?;
+    let read =
+        |rel: &str, full: &Path| std::fs::read(full).map_err(|e| format!("cannot read {rel}: {e}"));
+    let (a_bytes, b_bytes) = (read(&a_rel, &a_full)?, read(&b_rel, &b_full)?);
+    let side = |label, bytes, lines| compare::Side {
+        label,
+        bytes,
+        lines,
+    };
+    let o = compare::compare(
+        &side(&a_rel, &a_bytes, a_lines),
+        &side(&b_rel, &b_bytes, b_lines),
+        raw,
+    )?;
+    Ok(o.to_value(&a_rel, &b_rel))
 }
