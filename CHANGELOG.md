@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased (vNext — Ideas 1.1, 1.4, 1.12, Velum v0.3.4 & Combined Suite #2 Hardening)
+## Unreleased (vNext — Ideas 1.1, 1.4, 1.12, Velum v0.3.6 & Combined Suite #2 / Meta-Review #2 Hardening)
 
+- Meta-Review #2 hardening (`MR2-S-4`, `MR2-S-14`, `MR2-S-15`, `Velum v0.3.6`):
+  - `MR2-S-4`: Resolved production externalized applied-unlocks anti-replay ledger strictly
+    from trusted `guard::os_home_dir()` (removing caller env-var overrides
+    `SIGILLUM_STATE_DIR` / `LOCALAPPDATA` / `XDG_STATE_HOME` / `HOME` / `USERPROFILE`
+    in production binaries so env redirection cannot bypass replay checks).
+  - `MR2-S-14` & `MR2-S-15`: Enforced per-component `symlink_metadata` + `is_symlink_or_reparse`
+    checks *before* `fs::canonicalize` in `src/git_exec.rs`, switched all `.is_symlink()`
+    checks in `manifest_path.rs`/`spec_lock.rs`/`allowlist.rs`/`guard.rs`/`manifest.rs`
+    to `is_symlink_or_reparse`, and added main-worktree `extensions.worktreeConfig` support.
+  - Verified embedded 8-file `src/velum/` subset (`stamp=3245656a...`) at `Velum v0.3.6` (`114` tests).
 - Combined Suite #2 hardening (`C2-RT-5`, `C2-CB-1`, `C2-E2E-1`):
   - `C2-RT-5`: Mirrored and verified applied `spec-unlock-v2`/`v1` payload digests in
     a user-local externalized anti-replay ledger (`$SIGILLUM_STATE_DIR/applied-unlocks`
