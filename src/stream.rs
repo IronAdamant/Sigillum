@@ -31,6 +31,12 @@ pub fn raw_stamp(mut r: impl Read) -> io::Result<Stamp> {
 
 /// The `sha256:` stamp of a file, streamed.
 pub fn raw_file(path: &Path) -> io::Result<Stamp> {
+    if crate::velum::root::is_windows_device_path(&path.to_string_lossy()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing Windows device path '{}'", path.display()),
+        ));
+    }
     raw_stamp(std::fs::File::open(path)?)
 }
 

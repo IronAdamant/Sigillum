@@ -45,19 +45,23 @@ pub fn server() -> Server {
 enum Next {
     Eof,
     Data(Vec<u8>),
-    TooLong,
+    TooLong(Value),
 }
+
+/// Maximum byte length allowed for an extracted string `"id"` on an oversized line.
+const MAX_EXTRACTED_ID_BYTES: usize = 4096;
 
 fn read_line(r: &mut impl BufRead) -> std::io::Result<Next> {
     let mut buf: Vec<u8> = Vec::new();
     let mut too_long = false;
+    let mut too_long_id = Value::Null;
     loop {
         let chunk = r.fill_buf()?;
         if chunk.is_empty() {
             return Ok(if buf.is_empty() && !too_long {
                 Next::Eof
             } else if too_long {
-                Next::TooLong
+                Next::TooLong(too_long_id)
             } else {
                 Next::Data(buf)
             });
@@ -68,8 +72,12 @@ fn read_line(r: &mut impl BufRead) -> std::io::Result<Next> {
         };
         if !too_long {
             if buf.len() + take > MAX_LINE + 1 {
+                let room = MAX_LINE.saturating_sub(buf.len());
+                let copy_len = room.min(take);
+                buf.extend_from_slice(&chunk[..copy_len]);
+                too_long_id = extract_top_level_id(&buf);
                 too_long = true;
-                buf.clear();
+                buf = Vec::new();
             } else {
                 buf.extend_from_slice(&chunk[..take]);
             }
@@ -77,12 +85,161 @@ fn read_line(r: &mut impl BufRead) -> std::io::Result<Next> {
         r.consume(take);
         if done {
             if too_long {
-                return Ok(Next::TooLong);
+                return Ok(Next::TooLong(too_long_id));
             }
             while matches!(buf.last(), Some(b'\n' | b'\r')) {
                 buf.pop();
             }
             return Ok(Next::Data(buf));
+        }
+    }
+}
+
+/// Extract a primitive top-level `"id"` (string or number) from a possibly
+/// truncated JSON-RPC object prefix without recursion. Returns `Value::Null`
+/// when absent, nested, non-primitive (object/array/bool), malformed, or truncated.
+pub fn extract_top_level_id(prefix: &[u8]) -> Value {
+    let mut i = skip_ws(prefix, 0);
+    if prefix.get(i) != Some(&b'{') {
+        return Value::Null;
+    }
+    i += 1;
+    loop {
+        i = skip_ws(prefix, i);
+        if prefix.get(i) != Some(&b'"') {
+            return Value::Null;
+        }
+        let Some(key_end) = skip_json_string(prefix, i) else {
+            return Value::Null;
+        };
+        let is_id = key_end - i <= 64
+            && std::str::from_utf8(&prefix[i..key_end])
+                .ok()
+                .and_then(|s| json::parse(s).ok())
+                .is_some_and(|v| matches!(v, Value::String(ref k) if k == "id"));
+        i = skip_ws(prefix, key_end);
+        if prefix.get(i) != Some(&b':') {
+            return Value::Null;
+        }
+        i = skip_ws(prefix, i + 1);
+        if is_id {
+            return parse_primitive_id(prefix, i);
+        }
+        let Some(after_val) = skip_json_value(prefix, i) else {
+            return Value::Null;
+        };
+        i = skip_ws(prefix, after_val);
+        if prefix.get(i) == Some(&b',') {
+            i += 1;
+        } else {
+            return Value::Null;
+        }
+    }
+}
+
+fn parse_primitive_id(prefix: &[u8], start: usize) -> Value {
+    match prefix.get(start) {
+        Some(b'"') => {
+            let Some(end) = skip_json_string(prefix, start) else {
+                return Value::Null;
+            };
+            if end - start > MAX_EXTRACTED_ID_BYTES {
+                return Value::Null;
+            }
+            let after = skip_ws(prefix, end);
+            if !matches!(prefix.get(after), Some(b',' | b'}')) {
+                return Value::Null;
+            }
+            std::str::from_utf8(&prefix[start..end])
+                .ok()
+                .and_then(|s| json::parse(s).ok())
+                .filter(|v| matches!(v, Value::String(_)))
+                .unwrap_or(Value::Null)
+        }
+        Some(b'-' | b'0'..=b'9') => {
+            let mut end = start;
+            while matches!(
+                prefix.get(end),
+                Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+            ) {
+                end += 1;
+            }
+            if !matches!(
+                prefix.get(end),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}')
+            ) {
+                return Value::Null;
+            }
+            let after = skip_ws(prefix, end);
+            if !matches!(prefix.get(after), Some(b',' | b'}')) {
+                return Value::Null;
+            }
+            std::str::from_utf8(&prefix[start..end])
+                .ok()
+                .and_then(|s| json::parse(s).ok())
+                .filter(|v| matches!(v, Value::Number(_)))
+                .unwrap_or(Value::Null)
+        }
+        _ => Value::Null,
+    }
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while matches!(bytes.get(i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        i += 1;
+    }
+    i
+}
+
+fn skip_json_string(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => return Some(i + 1),
+            b'\\' => i = i.checked_add(2)?,
+            0x00..=0x1f => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_value(bytes: &[u8], start: usize) -> Option<usize> {
+    match bytes.get(start)? {
+        b'"' => skip_json_string(bytes, start),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut i = start;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'"' => i = skip_json_string(bytes, i)?,
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        i += 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let mut i = start;
+            while i < bytes.len()
+                && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']')
+            {
+                i += 1;
+            }
+            (i > start).then_some(i)
         }
     }
 }
@@ -95,8 +252,8 @@ pub fn serve(server: &Server) -> i32 {
     loop {
         let reply = match read_line(&mut input) {
             Ok(Next::Eof) => return 0,
-            Ok(Next::TooLong) => Some(rpc_error(
-                &Value::Null,
+            Ok(Next::TooLong(id)) => Some(rpc_error(
+                &id,
                 -32600,
                 &format!("line longer than {MAX_LINE} bytes"),
             )),
@@ -313,9 +470,37 @@ mod tests {
         let mut data = vec![b'x'; MAX_LINE + 10];
         data.extend_from_slice(b"\n{}\n");
         let mut r = Cursor::new(data);
-        assert!(matches!(read_line(&mut r).unwrap(), Next::TooLong));
+        assert!(matches!(
+            read_line(&mut r).unwrap(),
+            Next::TooLong(Value::Null)
+        ));
         assert!(matches!(read_line(&mut r).unwrap(), Next::Data(b) if b == b"{}"));
         assert!(matches!(read_line(&mut r).unwrap(), Next::Eof));
+    }
+
+    #[test]
+    fn oversized_line_extracts_primitive_top_level_id() {
+        let mut line =
+            br#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"x":""#.to_vec();
+        line.resize(MAX_LINE + 128, b'A');
+        line.extend_from_slice(b"\"}}\n");
+        let mut r = Cursor::new(line);
+        assert!(matches!(
+            read_line(&mut r).unwrap(),
+            Next::TooLong(Value::Number(ref n)) if n == "42"
+        ));
+        assert_eq!(
+            extract_top_level_id(br#"{"jsonrpc":"2.0","params":{"id":99},"big":"A"#),
+            Value::Null
+        );
+        assert_eq!(
+            extract_top_level_id(br#"{"jsonrpc":"2.0","id":{"obj":1},"big":"A"#),
+            Value::Null
+        );
+        assert_eq!(
+            extract_top_level_id(br#"{"jsonrpc":"2.0","id":"req-7","big":"A"#),
+            Value::str("req-7")
+        );
     }
 
     #[test]

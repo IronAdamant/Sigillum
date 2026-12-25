@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased (vNext — Ideas 1.1, 1.4, 1.12, Velum v0.3.4 & Combined Suite #2 Hardening)
+
+- Combined Suite #2 hardening (`C2-RT-5`, `C2-CB-1`, `C2-E2E-1`):
+  - `C2-RT-5`: Mirrored and verified applied `spec-unlock-v2`/`v1` payload digests in
+    a user-local externalized anti-replay ledger (`$SIGILLUM_STATE_DIR/applied-unlocks`
+    or platform local data/state dir `%LOCALAPPDATA%\sigillum\applied-unlocks` /
+    `~/.local/state/sigillum/applied-unlocks`, keyed by `sha256(repo_id)` and guarded
+    against symlinks/NTFS reparse points) in addition to `.sigillum/applied-unlocks.jsonl`,
+    blocking revert-and-replay even when the working-tree ledger is deleted or reverted.
+  - `C2-CB-1`: Extracted any primitive top-level `"id"` from the buffered prefix of
+    oversized (`>4 MiB`) MCP JSON-RPC requests and echoed it in the `-32600` error
+    response (ignoring nested or non-primitive `"id"`s) so callers never hang waiting
+    for an unmatched `id: null` error.
+  - `C2-E2E-1`: Added pure-Rust `core.autocrlf` lookup in `src/git_exec.rs` checking
+    local `.git/config` (and linked worktree `commondir`/`config.worktree`) first and
+    falling back to trusted `<GitInstallDir>/etc/gitconfig` (Windows) or root-owned
+    `/etc/gitconfig` (Unix), keeping clean CRLF checkouts clean while preserving
+    `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=NUL`/`/dev/null`, and `-c core.fsmonitor=false`.
+- Updated embedded `src/velum/` subset verbatim from Velum `v0.3.4` (`compact.rs`,
+  `crypto.rs`, `health.rs`, `json.rs`, `json_parse.rs`, `root.rs`, `stamp.rs`),
+  verified via `velum embed-check src/velum` and pinned in `tests/velum_copy.rs`.
+- Added Idea 1.1 Spec-Lock Manifest Mode (`sigillum spec-lock init|verify|apply-unlock`):
+  manages `<repo>/.sigillum/spec-lock.manifest` (+ optional `.sig`), `sha256-c1`
+  hashes, symlink/path-escape refusal, replay-proof `spec-unlock-v1` payloads
+  verified under `-n sigillum-spec-lock` against `<os-home>/.config/sigillum/allowed_signers`,
+  interactive TTY + agent-session env refusal on `init` & `apply-unlock`, and
+  strictly read-only MCP tool `sigillum_verify_spec_lock`.
+- Added Idea 1.4 signed hash-bound allowlist verification (`sigillum verify-allowlist`
+  and read-only MCP `sigillum_verify_allowlist`): hardcoded `.sigillum/allowlist.json`
+  (+ `.sig` strictly under `-n sigillum-allowlist`), zero-entry fast path, zero
+  `--allowlist` override, strict schema rejecting unknown fields (`approvedBy`),
+  and live disk `lineSha256` (`sha256-c1`) verification.
+- Added Idea 1.12 `sigillum verify-bundle-parity` CLI helper comparing
+  `git ls-tree -r -z HEAD -- <bundle>/` SHA-256 digests against an installed
+  directory (reporting mismatches, missing files, and extra files).
+- Adopted the 4 Shared Standalone Conventions: optional per-call `project_root`
+  (hard-refusing `$HOME` and filesystem roots unless `allow_home_root: true`),
+  compact-by-default MCP/JSON outputs (`<= 2 KB`, opt-in `verbose: true`), and
+  5-state `health` (`READY` / `ERROR`) in `sigillum ready --json`.
+
 ## 0.5.0 (2026-12-18)
 
 - MCP path containment on Windows: a path segment holding `:` (a drive such

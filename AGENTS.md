@@ -12,7 +12,11 @@ Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-
 
 ## Architecture & Module Map
 
-- `src/velum/` (`mod.rs`, `crypto.rs`, `stamp.rs`) - **Embedded Velum hashing & stamping subset** (std-only, zero `crate::` imports): SHA-256, `Scheme` (`C1`, `Raw`), `Stamp`, `CanonError`, `Verdict`, `canonicalise`, `hash`, `verify`. Copied verbatim from Velum and shared with Relatum, Libellus, Adsertio, and CoordinationHub.
+- `src/velum/` (`mod.rs`, `compact.rs`, `crypto.rs`, `health.rs`, `json.rs`, `json_parse.rs`, `root.rs`, `stamp.rs`) - **Embedded Velum v0.3.4 subset** (std-only, zero `crate::` imports). Copied verbatim from Velum and verified by `velum embed-check src/velum`.
+- `src/guard.rs` - Per-call `project_root` & `$HOME`/root refusal (`velum::root`), OS account `allowed_signers` lookup, interactive TTY + agent-env refusal gate, and `velum::compact` JSON shaping.
+- `src/spec_lock.rs` & `src/spec_lock_unlock.rs` - Idea 1.1 `spec-lock` manifest parser/initializer/verifier (`sigillum_verify_spec_lock`) and replay-proof `spec-unlock-v1` CLI `apply-unlock` under `-n sigillum-spec-lock`.
+- `src/allowlist.rs` - Idea 1.4 `verify-allowlist` (`sigillum_verify_allowlist`) for hardcoded `.sigillum/allowlist.json` (+ `.sig` under `-n sigillum-allowlist`), zero-entry fast path, strict schema rejecting `approvedBy`, and live `lineSha256` check.
+- `src/bundle_parity.rs` - Idea 1.12 `verify-bundle-parity` comparing `git ls-tree -r -z HEAD -- <bundle>/` SHA-256 hashes against an installed directory.
 - `src/lib.rs` - Public library entry; re-exports `velum::stamp::*` and exposes crate modules.
 - `src/main.rs` - `sigillum` CLI binary entrypoint.
 - `src/bin/sigillum_mcp.rs` - `sigillum-mcp` stdio MCP server binary entrypoint.
@@ -76,14 +80,16 @@ Sigillum is the **stateless integrity primitive** of the IronAdamant suite (Mem-
 - **CLI:** `sigillum compare [--raw] [--lines-a N-M] [--lines-b N-M] [--json] FILE_A FILE_B`: `SAME` + stamp (exit 0) or `DIFFERENT` + first line of each and column (exit 1). Ranges are `N`, `N-M`, `N-`, 1-based, lines split as `c1` splits them.
 - Default compares the `c1` form of each selection (line endings and trailing spaces ignored); `raw` compares exact bytes. A file that is not UTF-8 under `c1` is an error that names `raw: true`.
 
-### MCP Tool Inventory (7 Tools, All `readOnlyHint: true`)
-1. `sigillum_hash`: `{ content?, path?, scheme?, items? }` -> `{ path?, stamp }` (or `{ results }`)
-2. `sigillum_verify`: `{ content?, path?, expected, scheme?, items? }` -> `{ path?, match, expected, actual }` (or `{ all_match, results }`)
-3. `sigillum_canonicalise`: `{ content }` -> `{ canonical, changed }`
-4. `sigillum_manifest`: `{ paths, raw? }` -> `{ manifest, stamp, files }`
-5. `sigillum_verify_manifest`: `{ manifest, root?, strict? }` -> `{ stamp, all_match, checked, ok, failures }`
-6. `sigillum_verify_sig`: `{ path, sig, signers, namespace?, principal?, raw? }` -> `{ valid, path, sig, signers, namespace, principal?, scheme, stamp, backend, error? }`
-7. `sigillum_compare`: `{ a, b, a_lines?, b_lines?, raw? }` -> `{ same, scheme, a: { path, lines?, stamp }, b: {...}, first_difference?: { a_line, b_line, column, a_text, b_text } }`
+### MCP Tool Inventory (9 Tools, All `readOnlyHint: true`)
+1. `sigillum_hash`: `{ content?, path?, scheme?, items?, project_root?, allow_home_root?, verbose? }` -> `{ path?, stamp }` (or `{ results }`)
+2. `sigillum_verify`: `{ content?, path?, expected, scheme?, items?, project_root?, allow_home_root?, verbose? }` -> `{ path?, match, expected, actual }` (or `{ all_match, results }`)
+3. `sigillum_canonicalise`: `{ content, verbose? }` -> `{ canonical, changed }`
+4. `sigillum_manifest`: `{ paths, raw?, project_root?, allow_home_root?, verbose? }` -> `{ manifest, stamp, files }`
+5. `sigillum_verify_manifest`: `{ manifest, root?, strict?, project_root?, allow_home_root?, verbose? }` -> `{ stamp, all_match, checked, ok, failures }`
+6. `sigillum_verify_sig`: `{ path, sig, signers, namespace?, principal?, raw?, project_root?, allow_home_root?, verbose? }` -> `{ valid, path, sig, signers, namespace, principal?, scheme, stamp, backend, error? }`
+7. `sigillum_compare`: `{ a, b, a_lines?, b_lines?, raw?, project_root?, allow_home_root?, verbose? }` -> `{ same, scheme, a, b, first_difference? }`
+8. `sigillum_verify_spec_lock`: `{ project_root?, allow_home_root?, require_sig?, verbose? }` -> `{ schema_version, status, signature_verified, locked_count, violations, principal?, error? }` (CLI-only `init` and `apply-unlock` are NEVER exposed over MCP)
+9. `sigillum_verify_allowlist`: `{ project_root?, allow_home_root?, verbose? }` -> `{ schema_version, status, valid, signature_verified, entry_count, entries, violations, principal?, error? }`
 
 ## Build, Lint & Test Commands
 

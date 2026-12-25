@@ -5,6 +5,7 @@
 //! no control characters, and on Windows no drive segments, alternate data
 //! streams, trailing `.`/space, or bare device names.
 
+use crate::ssh_exec::is_symlink_or_reparse;
 use std::path::{Path, PathBuf};
 
 /// Separators a path given on the command line (or found on disk) may use.
@@ -101,14 +102,18 @@ fn windows_alias(seg: &str) -> Option<&'static str> {
     if seg.ends_with(['.', ' ']) {
         return Some("a segment ending in `.` or a space is read by Windows as another name");
     }
-    // Only the bare name: `aux.rs` is an ordinary file on current Windows.
-    let upper = seg.to_ascii_uppercase();
+    let stem = seg
+        .split('.')
+        .next()
+        .unwrap_or(seg)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
     let device = matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
-        && upper.len() == 4
-        && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.len() == 4
+        && matches!(stem.as_bytes()[3], b'1'..=b'9'));
     if device {
         return Some("names a Windows device, not a file");
     }
@@ -156,7 +161,7 @@ pub(crate) fn no_links(root: &Path, rel: &str) -> Result<(), String> {
         }
         shown.push_str(seg);
         match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => {
+            Ok(m) if is_symlink_or_reparse(&m) => {
                 return Err(format!(
                     "{shown} is a symbolic link; list the files it points to instead"
                 ))
@@ -178,7 +183,7 @@ pub(crate) fn contained_file(root: &Path, given: &str) -> Result<(String, PathBu
     no_links(root, &rel)?;
     let full = under(root, &rel);
     match std::fs::symlink_metadata(&full) {
-        Ok(m) if m.file_type().is_symlink() => Err(format!(
+        Ok(m) if is_symlink_or_reparse(&m) => Err(format!(
             "{rel} is a symbolic link; list the files it points to instead"
         )),
         Ok(m) if !m.is_file() => Err(format!("{rel} is not a regular file")),
@@ -194,7 +199,7 @@ pub(crate) fn contained_dir(root: &Path, given: &str) -> Result<(String, PathBuf
     no_links(root, &rel)?;
     let full = under(root, &rel);
     match std::fs::symlink_metadata(&full) {
-        Ok(m) if m.file_type().is_symlink() => Err(format!(
+        Ok(m) if is_symlink_or_reparse(&m) => Err(format!(
             "{rel} is a symbolic link; list the files it points to instead"
         )),
         Ok(m) if m.is_dir() => Ok((rel, full)),

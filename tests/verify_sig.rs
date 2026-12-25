@@ -503,12 +503,13 @@ fn verify_sig_rejects_tampered_wrong_principal_untrusted_and_wrong_namespace() {
 }
 
 #[test]
-fn verify_sig_missing_ssh_keygen_fails_closed() {
+fn verify_sig_ignores_empty_path_and_uses_trusted_os_ssh_keygen() {
     let dir = fresh("nosh");
     let (key, pub_key) = gen_key(&dir, "k");
     std::fs::write(dir.join("allowed_signers"), format!("alice {pub_key}\n")).unwrap();
     sign_bytes(&dir, &key, "sigillum", "doc.txt", b"hello\n");
 
+    // Empty PATH must NOT break verification (Sigillum resolves trusted OS ssh-keygen directly).
     let out = Command::new(env!("CARGO_BIN_EXE_sigillum"))
         .current_dir(&dir)
         .env("PATH", "")
@@ -522,19 +523,22 @@ fn verify_sig_missing_ssh_keygen_fails_closed() {
         ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("ssh-keygen not found on PATH"), "{err}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
-    // Same fail-closed check via MCP.
+    // Same with MCP under empty PATH.
     let args = Value::obj(vec![
         ("path", Value::str("doc.txt")),
         ("sig", Value::str("doc.txt.sig")),
         ("signers", Value::str("allowed_signers")),
     ]);
     let (is_err, text) = call_mcp(&dir, "sigillum_verify_sig", &args, true);
-    assert!(is_err, "{text}");
-    assert!(text.contains("ssh-keygen not found on PATH"), "{text}");
+    assert!(!is_err, "{text}");
+    assert!(text.contains(r#""valid":true"#), "{text}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -804,18 +808,8 @@ fn verify_sig_windows_verbatim_paths_and_unreadable_files() {
     assert!(!dirs.is_empty(), "no ssh-keygen found");
     let mut ran_usable = 0usize;
     for kg in &dirs {
-        // Probe whether this ssh-keygen can start in the current environment
-        // (MSYS2 ssh-keygen aborts with 0xc0000142 inside restricted Windows
-        // AppContainer sandboxes). If it cannot start, verify Sigillum exits 2
-        // ("did not run to a verdict") rather than "signer not trusted".
-        let probe = Command::new(kg.join("ssh-keygen.exe"))
-            .arg("-?")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .ok()
-            .and_then(|s| s.code());
+        // Regardless of which directory is prepended to PATH, Sigillum resolves
+        // `<System32>\OpenSSH\ssh-keygen.exe` via GetSystemDirectoryW directly.
         let args = [
             "verify-sig",
             "--signers",
@@ -824,17 +818,6 @@ fn verify_sig_windows_verbatim_paths_and_unreadable_files() {
             sig.as_str(),
             file.as_str(),
         ];
-        if !matches!(probe, Some(0 | 1 | 255 | -1)) {
-            let (code, out, err) = run_cli_with_path_first(&dir, kg, &args);
-            assert_eq!(code, 2, "{}: {out}{err}", kg.display());
-            assert!(
-                err.contains("did not run to a verdict"),
-                "{}: {err}",
-                kg.display()
-            );
-            assert!(!out.contains("not trusted"), "{}: {out}", kg.display());
-            continue;
-        }
         ran_usable += 1;
         let (code, out, err) = run_cli_with_path_first(&dir, kg, &args);
         assert_eq!(code, 0, "{}: {out}{err}", kg.display());
@@ -896,5 +879,88 @@ fn verify_sig_windows_verbatim_paths_and_unreadable_files() {
         drop(lock);
     }
     assert!(ran_usable >= 1, "no usable ssh-keygen ran in {dirs:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn verify_sig_rejects_absolute_parent_dir_symlinks_and_junctions() {
+    let dir = fresh("absjunc");
+    let keys = dir.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    let (key, pub_key) = gen_key(&keys, "k");
+    std::fs::write(keys.join("allowed_signers"), format!("alice {pub_key}\n")).unwrap();
+    sign_bytes(&keys, &key, "sigillum", "doc.txt", b"hello\n");
+
+    let link_dir = dir.join("junc_keys");
+    #[cfg(windows)]
+    {
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_dir.to_string_lossy(),
+                &keys.to_string_lossy(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("spawn cmd mklink /J");
+        assert!(status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    make_dir_symlink(&keys, &link_dir);
+
+    let abs_real_signers = keys.join("allowed_signers").to_string_lossy().into_owned();
+    let abs_real_sig = keys.join("doc.txt.sig").to_string_lossy().into_owned();
+    let abs_real_doc = keys.join("doc.txt").to_string_lossy().into_owned();
+
+    let abs_junc_signers = link_dir
+        .join("allowed_signers")
+        .to_string_lossy()
+        .into_owned();
+    let abs_junc_sig = link_dir.join("doc.txt.sig").to_string_lossy().into_owned();
+    let abs_junc_doc = link_dir.join("doc.txt").to_string_lossy().into_owned();
+
+    // Baseline: absolute real paths succeed.
+    let (code, _, err) = run_cli(
+        &dir,
+        &[
+            "verify-sig",
+            "--signers",
+            &abs_real_signers,
+            "--sig",
+            &abs_real_sig,
+            "--json",
+            &abs_real_doc,
+        ],
+        b"",
+    );
+    assert_eq!(code, 0, "baseline real abs paths must verify: {err}");
+
+    // SG1: Absolute path through junction/symlink parent MUST exit 2 for --signers, --sig, and FILE.
+    for (signers, sig, file) in [
+        (&abs_junc_signers, &abs_real_sig, &abs_real_doc),
+        (&abs_real_signers, &abs_junc_sig, &abs_real_doc),
+        (&abs_real_signers, &abs_real_sig, &abs_junc_doc),
+    ] {
+        let (code, _, err) = run_cli(
+            &dir,
+            &[
+                "verify-sig",
+                "--signers",
+                signers,
+                "--sig",
+                sig,
+                "--json",
+                file,
+            ],
+            b"",
+        );
+        assert_eq!(code, 2, "must reject junctioned abs path: {err}");
+        assert!(err.contains("symbolic link"), "{err}");
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

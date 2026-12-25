@@ -9,10 +9,15 @@
 //! tampered signatures or payloads, symlinks, and path traversal.
 
 use crate::json::Value;
+use crate::ssh_exec::{
+    check_regular_file_capped, is_symlink_or_reparse, read_capped_file, run_ssh_keygen, StdinFeed,
+    MAX_POLICY_FILE_BYTES, MAX_SIGNERS_BYTES, MAX_SIG_BYTES,
+};
+use crate::velum::root::is_windows_device_path;
 use crate::{canonicalise, hash, manifest, sha256, stream, Scheme, Stamp};
-use std::io::{self, Read, Write};
+use std::ffi::OsString;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// Default OpenSSH `-n` signing namespace.
 pub const DEFAULT_NAMESPACE: &str = "sigillum";
@@ -84,8 +89,9 @@ impl Outcome {
 }
 
 /// Validate a CLI file argument for `verify-sig`: rejects empty strings,
-/// control characters, `..` traversal, symbolic links (including parent
-/// symlink components on relative paths), and non-regular files.
+/// control characters, `..` traversal, symbolic links / NTFS junctions
+/// (including every parent directory component on both relative and absolute
+/// paths), and non-regular files.
 pub fn check_cli_file(given: &str) -> Result<PathBuf, String> {
     if given.is_empty() {
         return Err("empty path".into());
@@ -93,26 +99,70 @@ pub fn check_cli_file(given: &str) -> Result<PathBuf, String> {
     if given.chars().any(|c| c.is_ascii_control()) {
         return Err(format!("{given:?} contains a control character"));
     }
+    if is_windows_device_path(given) {
+        return Err(format!("refusing Windows device path {given:?}"));
+    }
     let p = Path::new(given);
     if p.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(format!(
             "{given:?} has a `..` component; path traversal is not allowed"
         ));
     }
-    if !p.is_absolute() {
-        if let Ok(rel) = manifest::normalise(given) {
-            if !rel.is_empty() {
-                manifest::no_links(Path::new("."), &rel)?;
-            }
+    if p.is_absolute() {
+        check_abs_ancestors(p, given)?;
+    } else if let Ok(rel) = manifest::normalise(given) {
+        if !rel.is_empty() {
+            manifest::no_links(Path::new("."), &rel)?;
         }
+    } else {
+        check_abs_ancestors(p, given)?;
     }
     check_regular_file(p, given)?;
     Ok(p.to_path_buf())
 }
 
+/// Refuse a symbolic link or Windows NTFS junction on any ancestor directory
+/// (or leaf) of an absolute or drive-prefixed path.
+pub(crate) fn check_abs_ancestors(path: &Path, label: &str) -> Result<(), String> {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(_) | Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(format!(
+                    "{label:?} has a `..` component; path traversal is not allowed"
+                ));
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                // macOS ships `/var` -> `/private/var`, `/tmp` -> `/private/tmp`, `/etc` -> `/private/etc`.
+                #[cfg(target_os = "macos")]
+                if matches!(cur.to_str(), Some("/var" | "/tmp" | "/etc")) {
+                    continue;
+                }
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(m) if is_symlink_or_reparse(&m) => {
+                        return Err(format!(
+                            "{} is a symbolic link; pass the real file instead",
+                            cur.display()
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(_) => return Ok(()),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_regular_file(path: &Path, label: &str) -> Result<(), String> {
+    if is_windows_device_path(&path.to_string_lossy()) {
+        return Err(format!("refusing Windows device path {label}"));
+    }
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => Err(format!(
+        Ok(m) if is_symlink_or_reparse(&m) => Err(format!(
             "{label} is a symbolic link; pass the real file instead"
         )),
         Ok(m) if !m.is_file() => Err(format!("{label} is not a regular file")),
@@ -163,7 +213,7 @@ fn prepare_payload<'a>(
         }
     } else {
         let bytes = match target {
-            Target::File(p) => std::fs::read(p).map_err(|e| format!("cannot read {label}: {e}"))?,
+            Target::File(p) => read_capped_file(p, label, MAX_POLICY_FILE_BYTES)?,
             Target::Stdin => read_stdin()?,
         };
         let canon = canonicalise(&bytes, Scheme::C1).map_err(|e| format!("{label}: {e}"))?;
@@ -181,14 +231,6 @@ fn read_stdin() -> Result<Vec<u8>, String> {
         .read_to_end(&mut buf)
         .map_err(|e| format!("cannot read stdin: {e}"))?;
     Ok(buf)
-}
-
-fn spawn_err(e: io::Error) -> String {
-    if e.kind() == io::ErrorKind::NotFound {
-        "ssh-keygen not found on PATH".into()
-    } else {
-        format!("failed to run ssh-keygen: {e}")
-    }
 }
 
 fn first_line(bytes: &[u8]) -> Option<String> {
@@ -273,22 +315,19 @@ fn did_not_run(status: std::process::ExitStatus, stderr: &[u8]) -> Option<String
     }
 }
 
-/// Ask `ssh-keygen -Y find-principals` which allowed_signers principal(s)
+/// Ask trusted `ssh-keygen -Y find-principals` which allowed_signers principal(s)
 /// match the signature key. `Ok(Err(reason))` is a clean verification
 /// mismatch (exit 1); `Err(e)` is an operational error (exit 2).
 fn find_principals(req: &Request<'_>) -> Result<Result<Vec<String>, String>, String> {
-    let out = Command::new("ssh-keygen")
-        .arg("-Y")
-        .arg("find-principals")
-        .arg("-f")
-        .arg(for_ssh_keygen(req.signers_path))
-        .arg("-s")
-        .arg(for_ssh_keygen(req.sig_path))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(spawn_err)?;
+    let args = vec![
+        OsString::from("-Y"),
+        OsString::from("find-principals"),
+        OsString::from("-f"),
+        for_ssh_keygen(req.signers_path).into_os_string(),
+        OsString::from("-s"),
+        for_ssh_keygen(req.sig_path).into_os_string(),
+    ];
+    let out = run_ssh_keygen(&args, StdinFeed::None)?;
 
     if !out.status.success() {
         if let Some(e) = did_not_run(out.status, &out.stderr) {
@@ -320,56 +359,31 @@ fn find_principals(req: &Request<'_>) -> Result<Result<Vec<String>, String>, Str
     }
 }
 
-fn write_payload(payload: &Payload<'_>, stdin: &mut impl Write) -> io::Result<()> {
-    let res = match payload {
-        Payload::Bytes(b) => stdin.write_all(b),
-        Payload::RawFile(p) => {
-            let mut f = std::fs::File::open(p)?;
-            io::copy(&mut f, stdin).map(|_| ())
-        }
-    };
-    match res {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Run `ssh-keygen -Y verify` for one candidate principal. Returns
+/// Run trusted `ssh-keygen -Y verify` for one candidate principal. Returns
 /// `Ok(Ok(()))` on valid signature, `Ok(Err(reason))` on verification
-/// failure (exit 1), and `Err(e)` on spawn/IO failure (exit 2).
+/// failure (exit 1), and `Err(e)` on spawn/IO/timeout failure (exit 2).
 fn verify_one(
     req: &Request<'_>,
     principal: &str,
     payload: &Payload<'_>,
 ) -> Result<Result<(), String>, String> {
-    let mut child = Command::new("ssh-keygen")
-        .arg("-Y")
-        .arg("verify")
-        .arg("-f")
-        .arg(for_ssh_keygen(req.signers_path))
-        .arg("-I")
-        .arg(principal)
-        .arg("-n")
-        .arg(req.namespace)
-        .arg("-s")
-        .arg(for_ssh_keygen(req.sig_path))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(spawn_err)?;
-
-    let write_err = {
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        write_payload(payload, &mut stdin).err()
+    let args = vec![
+        OsString::from("-Y"),
+        OsString::from("verify"),
+        OsString::from("-f"),
+        for_ssh_keygen(req.signers_path).into_os_string(),
+        OsString::from("-I"),
+        OsString::from(principal),
+        OsString::from("-n"),
+        OsString::from(req.namespace),
+        OsString::from("-s"),
+        for_ssh_keygen(req.sig_path).into_os_string(),
+    ];
+    let feed = match payload {
+        Payload::Bytes(b) => StdinFeed::Bytes(b.clone()),
+        Payload::RawFile(p) => StdinFeed::File((*p).to_path_buf()),
     };
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("failed to wait for ssh-keygen: {e}"))?;
-    if let Some(e) = write_err {
-        return Err(format!("cannot feed payload to ssh-keygen: {e}"));
-    }
+    let out = run_ssh_keygen(&args, feed)?;
     if out.status.success() {
         Ok(Ok(()))
     } else if let Some(e) = did_not_run(out.status, &out.stderr) {
@@ -388,17 +402,21 @@ fn verify_one(
 /// Verify a detached OpenSSH signature against `req`.
 ///
 /// Returns `Ok(Outcome)` for valid (`valid: true`) and invalid (`valid: false`)
-/// signatures, and `Err(message)` for usage, file, symlink, UTF-8 or missing
-/// `ssh-keygen` errors.
+/// signatures, and `Err(message)` for usage, file, symlink, size-cap, UTF-8 or
+/// trusted `ssh-keygen` operational errors.
 pub fn verify_detached(req: &Request<'_>) -> Result<Outcome, String> {
     validate_namespace(req.namespace)?;
     if let Some(p) = req.principal {
         validate_principal(p)?;
     }
-    check_regular_file(req.signers_path, req.signers_label)?;
-    check_regular_file(req.sig_path, req.sig_label)?;
+    check_regular_file_capped(req.signers_path, req.signers_label, MAX_SIGNERS_BYTES)?;
+    check_regular_file_capped(req.sig_path, req.sig_label, MAX_SIG_BYTES)?;
     if let Target::File(p) = req.target {
-        check_regular_file(p, req.path_label)?;
+        if req.raw {
+            check_regular_file(p, req.path_label)?;
+        } else {
+            check_regular_file_capped(p, req.path_label, MAX_POLICY_FILE_BYTES)?;
+        }
     }
 
     let scheme = if req.raw { Scheme::Raw } else { Scheme::C1 };

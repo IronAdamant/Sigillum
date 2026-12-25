@@ -6,16 +6,24 @@
 //! travels with it. `SPEC.md` is the authority. The hashing and stamping core
 //! is embedded verbatim from Velum (`src/velum/crypto.rs` and `src/velum/stamp.rs`).
 
+pub mod allowlist;
+pub mod bundle_parity;
 pub mod cli;
 pub mod commands;
 pub mod compare;
 pub mod embed;
+pub mod git_exec;
+pub mod guard;
 pub mod json;
 pub mod manifest;
 mod manifest_path;
 pub mod manifest_tools;
 pub mod mcp;
 pub mod ready;
+pub mod spec_lock;
+mod spec_lock_repo;
+mod spec_lock_unlock;
+pub mod ssh_exec;
 pub mod stream;
 pub mod tools;
 pub mod velum;

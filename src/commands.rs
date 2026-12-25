@@ -2,8 +2,11 @@
 //! `compare` and `embed-check`. Exit codes as everywhere: 0 done (or match), 1 mismatch
 //! (or behind), 2 error. Errors come back as `Err` for `cli` to print.
 
+use crate::guard::{self, RootPolicy};
 use crate::json::Value;
 use crate::manifest::{self, Status};
+use crate::ssh_exec::{read_capped_file, MAX_POLICY_FILE_BYTES};
+use crate::velum::root::is_windows_device_path;
 use crate::{compare, embed, ready, verify_sig};
 use std::io::Read;
 use std::path::Path;
@@ -20,7 +23,28 @@ fn read_input(name: &str) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("cannot read stdin: {e}"))?;
         Ok(buf)
     } else {
+        if is_windows_device_path(name) {
+            return Err(format!("cannot read {name}: refusing Windows device path"));
+        }
         std::fs::read(name).map_err(|e| format!("cannot read {name}: {e}"))
+    }
+}
+
+fn read_bounded_input(name: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    if name == "-" {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("cannot read stdin: {e}"))?;
+        if buf.len() as u64 > max_bytes {
+            return Err(format!(
+                "stdin exceeds maximum allowed size (> {max_bytes} bytes)"
+            ));
+        }
+        Ok(buf)
+    } else {
+        read_capped_file(Path::new(name), name, max_bytes)
     }
 }
 
@@ -28,22 +52,38 @@ fn unknown(f: &str) -> String {
     format!("unknown option {f:?}")
 }
 
-/// `sigillum ready [--json]`. Always exit 0.
+/// `sigillum ready [--json] [--project-root DIR] [--allow-home-root]`.
 pub fn ready(rest: &[String]) -> Result<i32, String> {
     let mut json = false;
-    for a in rest {
+    let mut project_root: Option<&str> = None;
+    let mut allow_home_root = false;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json = true,
-            f => return Err(format!("ready takes only --json, got {f:?}")),
+            "--project-root" => {
+                project_root = Some(it.next().ok_or("--project-root needs DIR")?.as_str());
+            }
+            "--allow-home-root" => allow_home_root = true,
+            f => {
+                return Err(format!(
+                    "ready takes --json/--project-root/--allow-home-root, got {f:?}"
+                ))
+            }
         }
     }
-    let r = ready::report();
+    let (code, r) = ready::report_for(project_root, allow_home_root);
     if json {
         println!("{}", r.to_json());
-    } else {
+    } else if code == 0 {
         println!("{}", ready::SUMMARY);
+    } else {
+        println!(
+            "ERROR  {}",
+            r.get("summary").and_then(Value::as_str).unwrap_or("error")
+        );
     }
-    Ok(OK)
+    Ok(code)
 }
 
 /// `sigillum manifest [--raw] [--stamp] [--files-from FILE|-] PATH...`
@@ -59,7 +99,10 @@ pub fn manifest(rest: &[String]) -> Result<i32, String> {
             "--stamp" if flags => stamp_only = true,
             "--files-from" if flags => {
                 let from = it.next().ok_or("--files-from needs FILE or -")?;
-                inputs.extend(manifest::split_list(&read_input(from)?)?);
+                inputs.extend(manifest::split_list(&read_bounded_input(
+                    from,
+                    MAX_POLICY_FILE_BYTES,
+                )?)?);
             }
             f if flags && f != "-" && f.starts_with('-') => return Err(unknown(f)),
             _ => inputs.push(a.clone()),
@@ -78,14 +121,15 @@ pub fn manifest(rest: &[String]) -> Result<i32, String> {
     Ok(OK)
 }
 
-/// `sigillum verify --manifest FILE [--root DIR] [--strict]`
+/// `sigillum verify --manifest FILE [--root DIR] [--allow-home-root] [--strict]`
 pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
-    let (mut file, mut root, mut strict) = (None, None, false);
+    let (mut file, mut root, mut strict, mut allow_home_root) = (None, None, false, false);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--manifest" => file = Some(it.next().ok_or("--manifest needs FILE or -")?),
             "--root" => root = Some(it.next().ok_or("--root needs DIR")?),
+            "--allow-home-root" => allow_home_root = true,
             "--strict" => strict = true,
             f if f.starts_with('-') => return Err(unknown(f)),
             other => {
@@ -96,11 +140,17 @@ pub fn verify_manifest(rest: &[String]) -> Result<i32, String> {
         }
     }
     let file = file.ok_or("--manifest needs FILE")?;
-    let root = Path::new(root.map(String::as_str).unwrap_or("."));
-    if !root.is_dir() {
-        return Err(format!("--root {}: not a directory", root.display()));
-    }
-    let lines = manifest::parse_under(&read_input(file)?, usize::MAX, root)?;
+    let root_buf = guard::resolve_project_root(RootPolicy {
+        project_root: root.map(String::as_str),
+        allow_home_root,
+        prefer_git_root: false,
+    })?;
+    let root = root_buf.as_path();
+    let lines = manifest::parse_under(
+        &read_bounded_input(file, MAX_POLICY_FILE_BYTES)?,
+        usize::MAX,
+        root,
+    )?;
     let (mut failed, mut errored) = (false, false);
     for line in &lines {
         match manifest::check(root, line) {

@@ -30,7 +30,7 @@ Think of Sigillum like a **wax seal on an envelope**, paired with a **standardiz
 
 ### Overview & Guarantees
 
-Sigillum (`v0.4.0`) canonicalises content, computes SHA-256 stamps, builds and verifies file manifests, and verifies detached OpenSSH signatures.
+Sigillum (`v0.5.0+`) canonicalises content, computes SHA-256 stamps, builds and verifies file manifests, verifies detached OpenSSH signatures, enforces Spec-Lock manifests (`spec-lock`), verifies signed hash-bound allowlists (`verify-allowlist`), and checks Git-to-installed plugin bundle parity (`verify-bundle-parity`).
 
 - **Zero external dependencies:** Pure Rust standard library (`[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` are all empty; `Cargo.lock` contains strictly 1 package). MIT licence.
 - **Single codebase, dual surface:** Ships `sigillum` (CLI) and `sigillum-mcp` (stdio JSON-RPC 2.0 MCP server; `sigillum mcp` runs the same server) over the same stateless core.
@@ -138,17 +138,19 @@ A stamp proves content has not changed since it was stamped. It does not prove w
 
 ### MCP Server (`sigillum-mcp`)
 
-Run `sigillum-mcp` (or `sigillum mcp`). All 7 tools are read-only (`readOnlyHint: true`):
+Run `sigillum-mcp` (or `sigillum mcp`). All 9 tools are read-only (`readOnlyHint: true`) and support optional per-call `project_root` (refusing `$HOME`/filesystem roots unless `allow_home_root: true`) and compact-by-default `<= 2 KB` responses (`verbose: true` opt-in):
 
 | Tool | Purpose | Key Parameters |
 | --- | --- | --- |
-| `sigillum_hash` | Canonicalise and SHA-256 content or file(s); supports `items` batch | `content` or `path`, `scheme` (`c1`/`raw`), `items` |
-| `sigillum_verify` | Check content or file(s) against an expected stamp; supports `items` batch | `content` or `path`, `expected`, `scheme`, `items` |
-| `sigillum_canonicalise` | Return exact `c1` text and `changed` boolean for debugging mismatches | `content` |
-| `sigillum_manifest` | Stamp files/directories into sorted manifest text + manifest stamp | `paths` (1..1000), `raw` |
-| `sigillum_verify_manifest` | A delivery arrives: check every file its manifest or `SHA256SUMS` text lists, under `root` | `manifest`, `root`, `strict` |
-| `sigillum_verify_sig` | Verify detached OpenSSH signature via `ssh-keygen -Y` | `path`, `sig`, `signers`, `namespace`, `principal`, `raw` |
-| `sigillum_compare` | Were these contents moved byte for byte? Same or not, both stamps, and where they first differ | `a`, `b`, `a_lines`, `b_lines`, `raw` |
+| `sigillum_hash` | Canonicalise and SHA-256 content or file(s); supports `items` batch | `content` or `path`, `scheme` (`c1`/`raw`), `items`, `project_root?`, `verbose?` |
+| `sigillum_verify` | Check content or file(s) against an expected stamp; supports `items` batch | `content` or `path`, `expected`, `scheme`, `items`, `project_root?`, `verbose?` |
+| `sigillum_canonicalise` | Return exact `c1` text and `changed` boolean for debugging mismatches | `content`, `verbose?` |
+| `sigillum_manifest` | Stamp files/directories into sorted manifest text + manifest stamp | `paths` (1..1000), `raw`, `project_root?`, `verbose?` |
+| `sigillum_verify_manifest` | A delivery arrives: check every file its manifest or `SHA256SUMS` text lists, under `root` | `manifest`, `root`, `strict`, `project_root?`, `verbose?` |
+| `sigillum_verify_sig` | Verify detached OpenSSH signature via `ssh-keygen -Y` | `path`, `sig`, `signers`, `namespace`, `principal`, `raw`, `project_root?`, `verbose?` |
+| `sigillum_compare` | Were these contents moved byte for byte? Same or not, both stamps, and where they first differ | `a`, `b`, `a_lines`, `b_lines`, `raw`, `project_root?`, `verbose?` |
+| `sigillum_verify_spec_lock` | Read-only verification of `<repo>/.sigillum/spec-lock.manifest` (+ `.sig` under `-n sigillum-spec-lock`) | `project_root?`, `allow_home_root?`, `require_sig?`, `verbose?` |
+| `sigillum_verify_allowlist` | Read-only verification of hardcoded `<repo>/.sigillum/allowlist.json` (+ `.sig` under `-n sigillum-allowlist`) | `project_root?`, `allow_home_root?`, `verbose?` |
 
 Every path an MCP tool is given (and every path on a manifest line it checks) stays inside the server's working folder: absolute paths, `..`, symbolic links, and on Windows drive segments (`x/D:/...`), alternate data streams (`a.txt:s`), names ending in `.` or a space and bare device names (`NUL`) are refused with "pass a path relative to the root <folder>".
 

@@ -1,6 +1,9 @@
 //! The command line. Exit codes: 0 done (or match), 1 mismatch, 2 error.
 
-use crate::{canonicalise, commands, hash, mcp, stream, verify, Scheme, Stamp};
+use crate::{
+    allowlist, bundle_parity, canonicalise, commands, hash, mcp, spec_lock, stream, verify, Scheme,
+    Stamp,
+};
 use std::io::{Read, Write};
 
 pub const HELP: &str = "\
@@ -25,6 +28,20 @@ Usage:
                                         sign with: sigillum canon FILE |
                                         ssh-keygen -Y sign -f KEY -n sigillum > FILE.sig
                                         (--raw: ssh-keygen -Y sign -f KEY -n sigillum FILE)
+  sigillum spec-lock init --paths GLOB... [--project-root DIR] [--json]
+                                        lock spec files in .sigillum/spec-lock.manifest
+                                        (interactive human TTY only)
+  sigillum spec-lock verify [--require-sig] [--project-root DIR] [--json] [--verbose]
+                                        verify locked spec files (and optional/required .sig)
+  sigillum spec-lock apply-unlock --payload FILE --sig FILE [--project-root DIR] [--json]
+                                        apply a human-signed spec-unlock-v1 payload
+                                        (interactive human TTY only)
+  sigillum verify-allowlist [--project-root DIR] [--json] [--verbose]
+                                        verify hardcoded .sigillum/allowlist.json (+ .sig
+                                        under -n sigillum-allowlist); zero-entry fast path
+  sigillum verify-bundle-parity --bundle DIR --installed DIR [--rev REV] [--c1|--raw] [--json]
+                                        compare git ls-tree HEAD -- <bundle>/ SHA-256 hashes
+                                        against an installed directory
   sigillum compare [--raw] [--lines-a N-M] [--lines-b N-M] [--json] FILE_A FILE_B
                                         were these contents moved byte for byte?
                                         SAME with the stamp, or DIFFERENT and the
@@ -60,6 +77,9 @@ pub fn main(args: Vec<String>) -> i32 {
         "verify" if rest.iter().any(|a| a == "--manifest") => commands::verify_manifest(rest),
         "verify" => cmd_verify(rest),
         "verify-sig" => commands::verify_sig(rest),
+        "spec-lock" => spec_lock::cli(rest),
+        "verify-allowlist" => allowlist::cli(rest),
+        "verify-bundle-parity" => bundle_parity::cli(rest),
         "compare" => commands::compare(rest),
         "manifest" => commands::manifest(rest),
         "embed-check" => commands::embed_check(rest),
@@ -110,6 +130,9 @@ fn read(name: &str) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("cannot read stdin: {e}"))?;
         Ok(buf)
     } else {
+        if crate::velum::root::is_windows_device_path(name) {
+            return Err(format!("cannot read {name}: refusing Windows device path"));
+        }
         std::fs::read(name).map_err(|e| format!("cannot read {name}: {e}"))
     }
 }

@@ -96,16 +96,15 @@ fn walk(
         if name.contains(SEPS) || normalise(&child)? != child {
             return Err(format!("{child:?} cannot be written as a manifest path"));
         }
-        let ty = entry
-            .file_type()
+        let meta = std::fs::symlink_metadata(entry.path())
             .map_err(|e| format!("cannot read {child}: {e}"))?;
-        if ty.is_symlink() {
+        if crate::ssh_exec::is_symlink_or_reparse(&meta) {
             return Err(format!(
                 "{child} is a symbolic link; list the files it points to instead"
             ));
-        } else if ty.is_dir() {
+        } else if meta.is_dir() {
             walk(&entry.path(), &child, found, limit)?;
-        } else if ty.is_file() {
+        } else if meta.is_file() {
             found.insert(child);
             if found.len() > limit {
                 return Err(format!("more than {limit} files; list fewer"));
@@ -453,6 +452,10 @@ mod tests {
             "CON",
             "x/nul",
             "COM1",
+            "CLOCK$",
+            "CONIN$.txt",
+            "aux.rs",
+            "con.txt",
             "//?/C:/Windows/win.ini",
             "\\\\server\\share\\a",
         ] {
@@ -462,7 +465,7 @@ mod tests {
                 "{bad:?}: {e}"
             );
         }
-        for good in ["aux.rs", "con.txt", "COM10", "a.b/c"] {
+        for good in ["COM10", "a.b/c", "console.rs", "aux_helper.rs"] {
             assert!(normalise(good).is_ok(), "{good:?}");
         }
     }

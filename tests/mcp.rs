@@ -87,8 +87,13 @@ fn initialize_and_list() {
             "sigillum_verify_manifest",
             "sigillum_verify_sig",
             "sigillum_compare",
+            "sigillum_verify_spec_lock",
+            "sigillum_verify_allowlist",
         ]
     );
+    assert!(!names
+        .iter()
+        .any(|n| n.contains("init") || n.contains("unlock")));
     for t in tools {
         let hint = t
             .get("annotations")
