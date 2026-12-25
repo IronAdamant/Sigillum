@@ -2,7 +2,9 @@
 
 use sigillum::guard::check_human_gate_with;
 use sigillum::json::{self, Value};
-use sigillum::{bundle_parity, hash, manifest, spec_lock, ssh_exec, stream, Scheme};
+#[cfg(windows)]
+use sigillum::manifest;
+use sigillum::{bundle_parity, hash, spec_lock, ssh_exec, stream, Scheme};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
