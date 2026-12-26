@@ -23,7 +23,7 @@ pub const ALLOWLIST_SIG_REL: &str = ".sigillum/allowlist.json.sig";
 /// Dedicated OpenSSH signing namespace preventing cross-context replay.
 pub const NAMESPACE: &str = "sigillum-allowlist";
 
-const ALLOWED_TOP_KEYS: &[&str] = &["schema_version", "entries"];
+const ALLOWED_TOP_KEYS: &[&str] = &["schema_version", "repo_id", "entries"];
 const ALLOWED_ENTRY_KEYS: &[&str] = &[
     "id",
     "ruleId",
@@ -31,6 +31,7 @@ const ALLOWED_ENTRY_KEYS: &[&str] = &[
     "symbol",
     "line",
     "lineSha256",
+    "bodySha256",
     "reason",
 ];
 
@@ -43,12 +44,13 @@ pub struct AllowlistEntry {
     pub symbol: String,
     pub line: usize,
     pub line_sha256: Stamp,
+    pub body_sha256: Option<Stamp>,
     pub reason: String,
 }
 
 impl AllowlistEntry {
     pub fn to_value(&self) -> Value {
-        Value::obj(vec![
+        let mut fields = vec![
             ("id", Value::str(self.id.as_str())),
             ("ruleId", Value::str(self.rule_id.as_str())),
             ("path", Value::str(self.path.as_str())),
@@ -56,7 +58,11 @@ impl AllowlistEntry {
             ("line", Value::uint(self.line as u64)),
             ("lineSha256", Value::String(self.line_sha256.to_string())),
             ("reason", Value::str(self.reason.as_str())),
-        ])
+        ];
+        if let Some(ref body) = self.body_sha256 {
+            fields.push(("bodySha256", Value::String(body.to_string())));
+        }
+        Value::obj(fields)
     }
 }
 
@@ -133,6 +139,13 @@ impl AllowlistReport {
 /// Strictly parse `.sigillum/allowlist.json`, rejecting any unknown field
 /// (including self-asserted `"approvedBy"`).
 pub fn parse_allowlist(text: &str, root: &Path) -> Result<Vec<AllowlistEntry>, String> {
+    parse_allowlist_doc(text, root).map(|(_, entries)| entries)
+}
+
+fn parse_allowlist_doc(
+    text: &str,
+    root: &Path,
+) -> Result<(Option<String>, Vec<AllowlistEntry>), String> {
     let doc = json::parse(text).map_err(|e| format!("{ALLOWLIST_REL} is not valid JSON: {e}"))?;
     let Value::Object(top) = &doc else {
         return Err(format!("{ALLOWLIST_REL} must be a JSON object"));
@@ -147,6 +160,17 @@ pub fn parse_allowlist(text: &str, root: &Path) -> Result<Vec<AllowlistEntry>, S
     if doc.get("schema_version").and_then(Value::as_u64) != Some(1) {
         return Err(format!("{ALLOWLIST_REL}: schema_version must be 1"));
     }
+    let repo_id = match doc.get("repo_id") {
+        None => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("{ALLOWLIST_REL}: repo_id must be a non-empty string"))?;
+            Some(s.to_string())
+        }
+    };
     let Some(raw_entries) = doc.get("entries").and_then(Value::as_array) else {
         return Err(format!("{ALLOWLIST_REL}: entries must be an array"));
     };
@@ -162,7 +186,7 @@ pub fn parse_allowlist(text: &str, root: &Path) -> Result<Vec<AllowlistEntry>, S
         }
         entries.push(entry);
     }
-    Ok(entries)
+    Ok((repo_id, entries))
 }
 
 fn parse_entry(item: &Value, idx: usize, root: &Path) -> Result<AllowlistEntry, String> {
@@ -208,6 +232,26 @@ fn parse_entry(item: &Value, idx: usize, root: &Path) -> Result<AllowlistEntry, 
             "{ALLOWLIST_REL}: entries[{idx}].lineSha256 must use sha256-c1"
         ));
     }
+    let body_sha256 = match item.get("bodySha256") {
+        None => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{ALLOWLIST_REL}: entries[{idx}].bodySha256 must be a non-empty string")
+                })?;
+            let st = Stamp::parse(s)
+                .map_err(|e| format!("{ALLOWLIST_REL}: entries[{idx}].bodySha256: {e}"))?;
+            if st.scheme != Scheme::C1 {
+                return Err(format!(
+                    "{ALLOWLIST_REL}: entries[{idx}].bodySha256 must use sha256-c1"
+                ));
+            }
+            Some(st)
+        }
+    };
     Ok(AllowlistEntry {
         id: req_str("id")?,
         rule_id: req_str("ruleId")?,
@@ -215,6 +259,7 @@ fn parse_entry(item: &Value, idx: usize, root: &Path) -> Result<AllowlistEntry, 
         symbol: req_str("symbol")?,
         line,
         line_sha256,
+        body_sha256,
         reason: req_str("reason")?,
     })
 }
@@ -272,11 +317,16 @@ pub fn verify_allowlist(root: &Path, signers_override: Option<&Path>) -> Allowli
             )
         }
     };
-    let entries = match parse_allowlist(&text, root) {
-        Ok(e) if e.is_empty() => return zero_entry_report(),
-        Ok(e) => e,
+    let (repo_id, entries) = match parse_allowlist_doc(&text, root) {
+        Ok((_, e)) if e.is_empty() => return zero_entry_report(),
+        Ok(pair) => pair,
         Err(e) => return invalid_report("schema_invalid", e),
     };
+    if let Some(ref expected_repo) = repo_id {
+        if let Err(msg) = verify_repo_id(root, expected_repo) {
+            return invalid_report("repo_mismatch", msg);
+        }
+    }
     let principal = match verify_allowlist_sig(root, &file_path, signers_override) {
         Ok(p) => p,
         Err((status, msg)) => return invalid_report(status, msg),
@@ -384,6 +434,33 @@ fn check_entry(root: &Path, entry: &AllowlistEntry) -> Option<AllowlistViolation
         Ok(Some(actual)) => Some(mk("line_drifted", Some(actual.to_string()))),
         Ok(None) => Some(mk("missing_line", None)),
         Err(_) => Some(mk("unreadable_file", None)),
+    }
+}
+
+fn verify_repo_id(root: &Path, expected: &str) -> Result<(), String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["--no-optional-locks", "rev-list", "--max-parents=0", "HEAD"])
+        .output()
+        .map_err(|e| format!("cannot determine git root commit for repo_id check: {e}"))?;
+    if !out.status.success() {
+        return Err("allowlist specifies repo_id but repository has no git root commit".into());
+    }
+    let mut roots: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.to_ascii_lowercase())
+        .collect();
+    roots.sort();
+    let expected_norm = expected.trim().to_ascii_lowercase();
+    if roots.iter().any(|r| r == &expected_norm) {
+        Ok(())
+    } else {
+        Err(format!(
+            "allowlist repo_id {expected:?} does not match repository root commit"
+        ))
     }
 }
 
